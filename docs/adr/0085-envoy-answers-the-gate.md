@@ -134,12 +134,23 @@ forwarded ID token is visible to a *later* filter is the spike's central questio
 plan) — the OIDC filter forwards it as an upstream header, and the filter order is what makes it
 reachable.
 
-### D5 — The policy table is the Rego file, and lint reads it
+### D5 — The policy table is the Rego data, and lint reads it
 
-Checks 4b (`gate_bypass`) and 4c (`ext_auth_source`) keep their numbers and their questions; 4b's
-reader becomes the Rego data (the host table) — a YAML/JSON sidecar the Rego file imports, so the
-Python lint keeps reading data rather than parsing Rego. `ext_auth_source` keeps asserting the
-Envoy half: `failOpen: false`, the gRPC backend, the header sets, and now the filter order.
+The table the live gate consults is `apps/opa/configmap.yaml`'s `hosts.json` (a JSON sidecar the
+Rego file imports, so the Python lint reads data and never parses Rego). It is asserted, and so is
+the Envoy half that feeds it:
+
+- **4b (`gate_bypass`) keeps reading Casdoor's `sites[]` for the soak.** During the two weeks
+  Casdoor is the rollback: reverting the gate PR makes its Sites the live table again, so they must
+  keep agreeing with the registry's `edge:` column — that is what 4b checks.
+- **4c (`ext_auth_source`) asserts the live table and its wiring**: `hosts.json` against the
+  registry (`gated`/`bypass` per row, Machine Hop paths in both places, no row for a host no route
+  serves), `extAuth.grpc` reaching `opa/opa:9191`, `headersToExtAuth` carrying `x-id-token`,
+  `EnvoyProxy.spec.filterOrder` putting oauth2 before ext_authz, and each gated app's route-level
+  `SecurityPolicy` (`oidc` with Rauthy's issuer + `forwardIDToken: x-id-token`, and the Gateway's
+  `extAuth` block repeated verbatim).
+- When Authelia retires (the second soak), 4b's Casdoor reader goes with it and the hosts-table
+  check becomes the only bypass assertion.
 
 ### D6 — The Gate Classes and the Machine Hop survive unchanged
 

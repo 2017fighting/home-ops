@@ -356,6 +356,16 @@ Dec 15 的初始版本加手工 patch，commit 后以 git 为准（差一个 `ra
 - **本 PR 不碰边缘**：`EnvoyProxy.filterOrder`、`SecurityPolicy` 的 `oidc` + `extAuth.grpc`、4b 的
   reader 换到这张表 —— 都在门切换那个 PR（否则 Casdoor 与 OPA 会同时是表）。
 
+### 7.2 门切换 PR 的 lint 取舍（2026-12-16）
+
+4b 在浸泡期**继续读 Casdoor 的 sites[]**（它是回滚表：`git revert` 后又是它回答门，所以必须继续和
+注册表的 `edge:` 一致）；**live 表的断言放进 4c**：`hosts.json` ↔ 注册表（gated/bypass、Machine Hop
+的 paths 两边一致、没有无路由的 host 行）、`extAuth.grpc` → `opa/opa:9191`、`headersToExtAuth` 含
+`x-id-token`、`EnvoyProxy.filterOrder` 把 oauth2 放到 ext_authz 前、每个 gated 应用的 route 级
+`SecurityPolicy`（`oidc` 带 issuer + `forwardIDToken: x-id-token`，且 `extAuth` 块与 Gateway 级
+逐字节相同）。Authelia 退役时 4b 的 Casdoor reader 随它一起退，`hosts.json` 那条成为唯一的 bypass
+断言。
+
 ## 8. 阶段 4：门切换（PR-gate）
 
 一个 PR 合并 §7 的三处边缘改动（`filterOrder` + 新 SecurityPolicy + OPA 就位），并：

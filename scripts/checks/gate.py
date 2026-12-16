@@ -17,6 +17,7 @@ import publicsurface
 from ._common import (
     CASDOOR_INIT_DATA,
     EDGE,
+    OPA_TABLE,
     _find,
     all_rows,
     hostclasses_of,
@@ -40,6 +41,18 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
     sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
     ctp_doc = snap.first_doc(snap.abs(ctp_file)) if snap.exists(ctp_file) else None
+    ep_file = f"{EDGE}/envoyproxy.yaml"
+    opa_doc = snap.first_doc(snap.abs(OPA_TABLE)) if snap.exists(OPA_TABLE) else None
+    ep_doc = snap.first_doc(snap.abs(ep_file)) if snap.exists(ep_file) else None
+    # The route-level SecurityPolicy beside a gated app's HTTPRoute (ADR-0085 D1):
+    # apps/<name>/securitypolicy.yaml, keyed by the app name the registry row carries.
+    gated_policies = {}
+    for rel in sorted(snap.tracked):
+        parts = rel.split("/")
+        if len(parts) == 3 and parts[0] == "apps" and parts[2] == "securitypolicy.yaml":
+            doc = snap.first_doc(snap.abs(rel))
+            if doc is not None:
+                gated_policies[parts[1]] = doc
     route_rules = [(route.rel, route.rule_mappings) for route in routes]
     diagnostics = gatemodel.diagnose(
         resolved_gate,
@@ -52,7 +65,12 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
             init_data=CASDOOR_INIT_DATA,
             security_policy=sp_file,
             client_traffic_policy=ctp_file,
+            opa_table=OPA_TABLE,
+            envoy_proxy=ep_file,
         ),
+        opa_table_doc=opa_doc,
+        envoy_proxy_doc=ep_doc,
+        gated_policies=gated_policies,
     )
     grouped: dict[str, list[Finding]] = {name: [] for name in GATE_CHECKS}
     for diag in diagnostics:

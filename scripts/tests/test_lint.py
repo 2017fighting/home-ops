@@ -159,6 +159,9 @@ SPINE: dict[str, str] = {
               edge: sso
               deps:
                 - name: edge
+            - name: opa
+              path: apps/opa
+              deps: []
           steps:
             - name: namespace
               timeout: 2m
@@ -408,13 +411,28 @@ SPINE: dict[str, str] = {
               name: edge
           extAuth:
             failOpen: false
-            http:
-              path: /api/forward-auth
+            grpc:
               backendRefs:
-                - name: casdoor
-                  port: 8000
-              headersToBackend: ["x-forwarded-user", "x-forwarded-groups", "x-forwarded-email"]
-            headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"]
+                - name: opa
+                  namespace: opa
+                  port: 9191
+            headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto", "x-id-token"]
+        """,
+    # The live gate table (ADR-0085): OPA's hosts.json, one row per hostname.
+    "apps/opa/configmap.yaml": """\
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: opa-policy
+          namespace: opa
+        data:
+          hosts.json: |
+            {"hosts": {
+              "authelia.${cluster_domain}": {"class": "bypass"},
+              "casdoor.${cluster_domain}": {"class": "bypass"},
+              "spine.${cluster_domain}": {"class": "bypass"},
+              "flux-webhook.${cluster_domain}": {"class": "bypass"}
+            }}
         """,
     "infrastructure/edge/clienttrafficpolicy.yaml": """\
         apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -436,6 +454,9 @@ SPINE: dict[str, str] = {
         metadata:
           name: edge
         spec:
+          filterOrder:
+            - name: envoy.filters.http.oauth2
+              before: envoy.filters.http.ext_authz
           provider:
             type: Kubernetes
             kubernetes:
@@ -2015,6 +2036,11 @@ class LintCheckTest(FixtureTree):
 
         self.setUp()
         self.patch("clusters/home/infra-pivot.yaml", "      edge: machine", "      edge: gated")
+        self.patch(
+            "apps/opa/configmap.yaml",
+            '"flux-webhook.${cluster_domain}": {"class": "bypass"}',
+            '"flux-webhook.${cluster_domain}": {"class": "gated"}',
+        )
         self.assert_only("edge")
         self.assertTrue(
             self.messages()[0].startswith(
@@ -2700,10 +2726,10 @@ class RowSchemaTest(FixtureTree):
         )
         snap = self.snapshot()
         merged = checks.all_rows(snap)
-        self.assertEqual(merged.keys() and set(merged), {"authelia", "casdoor", "spine", "edge", "flux-webhook"})
+        self.assertEqual(merged.keys() and set(merged), {"authelia", "casdoor", "spine", "opa", "edge", "flux-webhook"})
         self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
         self.assertEqual(merged["spine"]["path"], "apps/spine")
-        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine"})
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine", "opa"})
         self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
 
     def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
@@ -2741,6 +2767,12 @@ class RowSchemaTest(FixtureTree):
             self.SPINE_ROW,
             "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n      deps:\n        - name: edge\n"
             + self.SPINE_ROW,
+        )
+        self.patch(
+            "apps/opa/configmap.yaml",
+            '"flux-webhook.${cluster_domain}": {"class": "bypass"}',
+            '"flux-webhook.${cluster_domain}": {"class": "bypass"},\n'
+            '              "tv.${cluster_domain}": {"class": "bypass"}',
         )
         self.write(
             "apps/tv/helmrelease.yaml",
@@ -2957,6 +2989,12 @@ class PublicSurfaceTest(FixtureTree):
             "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n"
             "      deps:\n        - name: edge\n"
             "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+        )
+        self.patch(
+            "apps/opa/configmap.yaml",
+            '"flux-webhook.${cluster_domain}": {"class": "bypass"}',
+            '"flux-webhook.${cluster_domain}": {"class": "bypass"},\n'
+            '              "tv.${cluster_domain}": {"class": "bypass"}',
         )
         self.write(
             "apps/tv/helmrelease.yaml",
@@ -3943,7 +3981,7 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             result.stdout.strip(),
-            "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)",
+            "CONSISTENCY LINT: OK (4 apps, 0 substrate rows, 1 databases)",
         )
         self.assertEqual(result.stderr, "")
 
@@ -3988,7 +4026,7 @@ class CliContractTest(unittest.TestCase):
         write(self.root, rel, SCRATCH_MANIFEST)
         uncommitted = self.lint()
         self.assertEqual(uncommitted.returncode, 0, uncommitted.stdout + uncommitted.stderr)
-        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)")
+        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (4 apps, 0 substrate rows, 1 databases)")
 
         self.commit()
         committed = self.lint()

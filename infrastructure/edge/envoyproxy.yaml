@@ -37,6 +37,18 @@ metadata:
   name: edge
   namespace: networking
 spec:
+  # THE ONE NON-DEFAULT FILTER ORDER (ADR-0085 D3), and it is load-bearing: by default
+  # Envoy Gateway puts `ext_authz` BEFORE `oauth2`, so the authorizer would run before
+  # the authenticator, see no identity on a gated request, and deny it — the login
+  # redirect never happens (measured: the same gated request answers 403 without this
+  # block and 302 to the IdP with it). The oidc filter forwards the ID token on
+  # `x-id-token`; ext_authz then reads it.
+  #
+  # Everything else keeps the default order. `router` is always last and is not
+  # reorderable, so only the one position is named.
+  filterOrder:
+    - name: envoy.filters.http.oauth2
+      before: envoy.filters.http.ext_authz
   provider:
     type: Kubernetes
     kubernetes:

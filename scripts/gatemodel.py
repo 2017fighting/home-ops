@@ -73,6 +73,8 @@ class GatePaths:
     init_data: str = DEFAULT_INIT_DATA_PATH
     security_policy: str = DEFAULT_SECURITY_POLICY_PATH
     client_traffic_policy: str = DEFAULT_CLIENT_TRAFFIC_POLICY_PATH
+    opa_table: str = "apps/opa/configmap.yaml"
+    envoy_proxy: str = "infrastructure/edge/envoyproxy.yaml"
 
 
 @dataclass(frozen=True)
@@ -829,68 +831,70 @@ def _gate_policy_ext_auth(sp_file: str, spec: dict) -> list[str]:
             f"Gateway's default AND the switch that keeps an unreachable auth server from "
             f"becoming an OPEN edge; an absent key is a decision nobody can read"
         )
-    http = yamlshape.read_mapping(
+    if "http" in ext:
+        out.append(
+            f"{sp_file}: extAuth.http is the pre-ADR-0085 shape (Casdoor's forward-auth). The "
+            f"gate answers from OPA over `extAuth.grpc` now"
+        )
+    grpc = yamlshape.read_mapping(
         out,
         sp_file,
         ext,
-        "http",
+        "grpc",
         prefix="extAuth",
-        why="the ext-auth path, the Service it reaches and the headers it forwards "
-        "cannot be read here, so none of them is weighed",
+        why="the gRPC backend that answers every decision cannot be read here, so whether "
+        "it reaches OPA is not weighed",
     )
-    if http is None:
+    if grpc is None:
         return out
-    if http.get("path") != "/api/forward-auth":
-        out.append(
-            f"{sp_file}: extAuth.http.path is {http.get('path')!r} — the ext-auth "
-            f"endpoint is /api/forward-auth (ADR-0078: Casdoor answers it, and the "
-            f"`X-Original-URL` header is what makes it reply 401 + Location rather "
-            f"than a 302 Envoy turns into a 500)"
-        )
     backends = yamlshape.read_list(
         out,
         sp_file,
-        http,
+        grpc,
         "backendRefs",
-        prefix="extAuth.http",
+        prefix="extAuth.grpc",
         why="the Service the gate calls for every decision cannot be read, so whether "
-        "it reaches casdoor:8000 is not weighed here",
+        "it reaches opa:9191 is not weighed here",
     )
     if backends is not None:
-        backend_rows, errs = yamlshape.items(backends, "extAuth.http.backendRefs", dict)
+        backend_rows, errs = yamlshape.items(backends, "extAuth.grpc.backendRefs", dict)
         if errs:
             out.extend(
                 err.format(
                     sp_file,
                     "a backendRef that is not a mapping names no Service, so whether the gate "
-                    "reaches casdoor:8000 is not weighed here",
+                    "reaches opa:9191 is not weighed here",
                 )
                 for err in errs
             )
         elif not any(
-            b.get("name") == "casdoor" and str(b.get("port")) == "8000" for _, b in backend_rows
+            b.get("name") == "opa"
+            and b.get("namespace") == "opa"
+            and str(b.get("port")) == "9191"
+            for _, b in backend_rows
         ):
-            out.append(f"{sp_file}: extAuth.http.backendRefs must reach casdoor:8000")
+            out.append(
+                f"{sp_file}: extAuth.grpc.backendRefs must reach opa/opa:9191 — the gate's "
+                f"authorizer (apps/opa, ADR-0085 D2)"
+            )
     to_auth = _header_names(sp_file, "extAuth.headersToExtAuth", ext.get("headersToExtAuth"), out)
     if to_auth is not None:
         for need in ("cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"):
             if need not in to_auth:
                 out.append(
                     f"{sp_file}: extAuth.headersToExtAuth is missing {need!r}. Envoy Gateway's "
-                    f"HTTP ext-auth forwards ONLY Host/Method/Path/Content-Length/Authorization "
+                    f"ext-auth forwards ONLY Host/Method/Path/Content-Length/Authorization "
                     f"unless this list says otherwise, and it only copies what the request "
                     f"carries: no `cookie` = no session ever, no `x-forwarded-for` = the auth "
-                    f"server sees the connector pod instead of the client. Neither errors on "
-                    f"its own, and neither list can invent a value (ADR-0079 is why the host and "
-                    f"the path are read from the subrequest instead)."
+                    f"server sees the connector pod instead of the client."
                 )
-    to_backend = _header_names(
-        sp_file, "extAuth.http.headersToBackend", http.get("headersToBackend"), out
-    )
-    if to_backend is not None:
-        for need in ("x-forwarded-user", "x-forwarded-groups", "x-forwarded-email"):
-            if need not in to_backend:
-                out.append(f"{sp_file}: extAuth.http.headersToBackend is missing {need!r}")
+        if "x-id-token" not in to_auth:
+            out.append(
+                f"{sp_file}: extAuth.headersToExtAuth is missing 'x-id-token'. Envoy's oidc "
+                f"filter forwards the ID token on that header (forwardIDToken, in the gated "
+                f"policy) and OPA verifies it — drop the header and every gated request is "
+                f"denied (ADR-0085 D4)"
+            )
     return out
 
 
@@ -1164,6 +1168,232 @@ def diagnose_ext_auth_source(
     return tuple(out)
 
 
+
+# ------------------------------------- the live table and the filter order (ADR-0085)
+
+# What a `SecurityPolicy` at the route level needs (ADR-0085): the oidc block that logs the
+# user in against Rauthy, and the Gateway-level `extAuth` block repeated. The values are
+# asserted in `diagnose_gated_policies`; the shape lives here so the reader is one place.
+OIDC_TOKEN_HEADER = "x-id-token"
+
+UNSET: object = object()
+
+
+def read_opa_hosts(
+    doc: object,
+    *,
+    table_file: str = "apps/opa/configmap.yaml",
+) -> tuple[dict[str, dict] | None, list[str]]:
+    """`hosts.json` from the OPA policy ConfigMap as {host: {"class", "paths"}}, or None."""
+    if doc is None:
+        return None, [f"{table_file} is missing — the live gate table cannot be read"]
+    if not isinstance(doc, Mapping):
+        return None, [f"{table_file} is not a mapping"]
+    data = doc.get("data")
+    if not isinstance(data, Mapping):
+        return None, [f"{table_file}: `data` is missing — the hosts table is not there"]
+    raw = data.get("hosts.json")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, [f"{table_file}: `data['hosts.json']` is empty or absent"]
+    try:
+        table = json.loads(raw)
+    except (ValueError, TypeError) as err:
+        return None, [f"{table_file}: hosts.json does not parse: {_one_line(err)}"]
+    hosts = table.get("hosts") if isinstance(table, Mapping) else None
+    if not isinstance(hosts, Mapping):
+        return None, [f"{table_file}: hosts.json has no `hosts` mapping"]
+    out: dict[str, dict] = {}
+    msgs: list[str] = []
+    for host, row in hosts.items():
+        if not isinstance(host, str) or not isinstance(row, Mapping):
+            msgs.append(f"{table_file}: `hosts` entry {host!r} is not a row mapping")
+            continue
+        klass = row.get("class")
+        if klass not in ("gated", "bypass"):
+            msgs.append(
+                f"{table_file}: `hosts[{host!r}].class` is {klass!r}, not 'gated' or 'bypass'"
+            )
+            continue
+        paths = row.get("paths", [])
+        if not isinstance(paths, list) or not all(isinstance(x, str) for x in paths):
+            msgs.append(f"{table_file}: `hosts[{host!r}].paths` is not a list of path prefixes")
+            continue
+        out[host] = {"class": klass, "paths": tuple(paths)}
+    return out, msgs
+
+
+def diagnose_hosts_table(
+    gate: "hostclass.HostClasses",
+    doc: object,
+    *,
+    table_file: str = "apps/opa/configmap.yaml",
+) -> tuple[str, ...]:
+    """The LIVE table (OPA's `hosts.json`) against the registry's `edge:` column (4c)."""
+    hosts, msgs = read_opa_hosts(doc, table_file=table_file)
+    out: list[str] = list(msgs)
+    if hosts is None:
+        return tuple(out)
+    servable = set(gate.hosts())
+    for host in sorted(servable):
+        answer = gate.class_of(host)
+        if answer is None or answer.klass is None:
+            continue
+        row = hosts.get(host)
+        if row is None:
+            out.append(
+                f"{table_file}: no row for {host} — the table denies an undeclared host "
+                f"(fail-closed), so this {answer.klass.name} name is unreachable"
+            )
+            continue
+        want = (
+            "gated"
+            if gateclass.row(answer.klass.name).ext_auth is gateclass.ExtAuth.NONE
+            else "bypass"
+        )
+        if row["class"] != want:
+            out.append(
+                f"{table_file}: {host} is class {answer.klass.name} but its row says "
+                f"{row['class']!r}, not {want!r}"
+            )
+            continue
+        if want == "gated":
+            hops = tuple(answer.row.get("machinePaths") or ()) if answer.row is not None else ()
+            if tuple(row["paths"]) != hops:
+                out.append(
+                    f"{table_file}: {host} declares paths {list(row['paths'])} but its registry "
+                    f"row declares machinePaths {list(hops)} — the Machine Hop must agree on "
+                    f"both sides"
+                )
+    for host in sorted(set(hosts) - servable):
+        out.append(
+            f"{table_file}: declares a row for {host}, which no HTTPRoute serves — it guards "
+            f"nothing today and would silently gate (or ungate) the name the day a route appears"
+        )
+    return tuple(out)
+
+
+def diagnose_filter_order(
+    doc: object,
+    *,
+    path: str = "infrastructure/edge/envoyproxy.yaml",
+) -> tuple[str, ...]:
+    """`EnvoyProxy.spec.filterOrder` must run oauth2 BEFORE ext_authz (ADR-0085 D3)."""
+    if doc is None:
+        return (f"{path} is missing — the gate's filter order cannot be read",)
+    out: list[str] = []
+    spec = yamlshape.read_mapping(
+        out,
+        path,
+        doc,
+        "spec",
+        why="the filterOrder this check asserts cannot be read here",
+    )
+    if spec is None:
+        return tuple(out)
+    order = yamlshape.read_list(
+        out,
+        path,
+        spec,
+        "filterOrder",
+        why="the order Envoy runs oauth2 and ext_authz in cannot be read here",
+    )
+    rows_idx, errs = yamlshape.items(order or [], "spec.filterOrder", dict)
+    if errs:
+        out.extend(err.format(path, "a filterOrder entry that is not a mapping names no filter") for err in errs)
+        return tuple(out)
+    if not any(
+        r.get("name") == "envoy.filters.http.oauth2"
+        and r.get("before") == "envoy.filters.http.ext_authz"
+        for _, r in rows_idx
+    ):
+        out.append(
+            f"{path}: spec.filterOrder must place envoy.filters.http.oauth2 before "
+            f"envoy.filters.http.ext_authz — Envoy Gateway's default order runs ext_authz "
+            f"FIRST, so the authorizer would see no identity on a gated request and deny it "
+            f"before the login redirect (ADR-0085 D3)"
+        )
+    return tuple(out)
+
+
+def diagnose_gated_policies(
+    gate: "hostclass.HostClasses",
+    app_names: Iterable[str],
+    policies: Mapping[str, object],
+    *,
+    gateway_ext_auth: object = None,
+    sp_path: str = DEFAULT_SECURITY_POLICY_PATH,
+) -> tuple[str, ...]:
+    """Each `gated` app row needs its route-level SecurityPolicy: `oidc` + the extAuth block."""
+    out: list[str] = []
+    owners: dict[str, str] = {}
+    for host in sorted(gate.hosts()):
+        answer = gate.class_of(host)
+        if answer is None or answer.klass is None or answer.owner is None:
+            continue
+        if gateclass.row(answer.klass.name).ext_auth is not gateclass.ExtAuth.NONE:
+            continue
+        if answer.owner in set(app_names):
+            owners[answer.owner] = host
+    for app in sorted(owners):
+        path = f"apps/{app}/securitypolicy.yaml"
+        doc = policies.get(app)
+        if doc is None:
+            out.append(
+                f"{path} is missing — {owners[app]} is gated, and a gated name needs its "
+                f"route-level SecurityPolicy (oidc + the extAuth block) or the Gateway-level "
+                f"policy is all it gets (no login, every request denied)"
+            )
+            continue
+        spec = yamlshape.read_mapping(
+            out, path, doc, "spec", why="the oidc and extAuth blocks cannot be read here"
+        )
+        if spec is None:
+            continue
+        targets = yamlshape.read_list(
+            out, path, spec, "targetRefs", why="the route this policy attaches to cannot be read"
+        )
+        if not any(
+            isinstance(t, Mapping) and t.get("kind") == "HTTPRoute" for t in (targets or [])
+        ):
+            out.append(f"{path}: targetRefs must name the app's HTTPRoute")
+        oidc = yamlshape.read_mapping(
+            out,
+            path,
+            spec,
+            "oidc",
+            why="the oidc login block this policy must carry cannot be read here",
+        )
+        if oidc is not None:
+            provider = oidc.get("provider") if isinstance(oidc.get("provider"), Mapping) else {}
+            if not provider.get("issuer"):
+                out.append(f"{path}: oidc.provider.issuer is empty — the IdP is Rauthy")
+            fwd = oidc.get("forwardIDToken")
+            header = fwd.get("header") if isinstance(fwd, Mapping) else None
+            if header != OIDC_TOKEN_HEADER:
+                out.append(
+                    f"{path}: oidc.forwardIDToken.header must be {OIDC_TOKEN_HEADER!r} — that is "
+                    f"the header OPA verifies (ADR-0085 D4)"
+                )
+            if not oidc.get("cookieDomain"):
+                out.append(
+                    f"{path}: oidc.cookieDomain is unset — every gated host would then have its "
+                    f"own login instead of one session for the zone"
+                )
+            if not isinstance(oidc.get("clientSecret"), Mapping) or not oidc["clientSecret"].get("name"):
+                out.append(f"{path}: oidc.clientSecret must name the Secret with the client secret")
+        if gateway_ext_auth is not None:
+            ext = yamlshape.read_mapping(
+                out, path, spec, "extAuth", why="the repeated extAuth block cannot be read here"
+            )
+            if ext is None or dict(ext) != dict(gateway_ext_auth):
+                out.append(
+                    f"{path}: the route-level extAuth block differs from {sp_path}'s — a route "
+                    f"policy overrides the Gateway-level one whole, so this copy is the one "
+                    f"that answers, and it must be the same gate"
+                )
+    return tuple(out)
+
+
 # --------------------------------------------------- unified single-pass entry
 
 
@@ -1176,6 +1406,9 @@ def diagnose(
     client_traffic_policy_doc: object | None,
     *,
     paths: GatePaths = GatePaths(),
+    opa_table_doc: object = UNSET,
+    envoy_proxy_doc: object = UNSET,
+    gated_policies: object = UNSET,
 ) -> tuple[GateDiagnostic, ...]:
     """Run every Gate Class / Ext Auth assertion in report order, reading `GateModel` once."""
     model = read_init_data_configmap(init_data_configmap_doc, init_data_file=paths.init_data)
@@ -1206,4 +1439,28 @@ def diagnose(
             ctp_path=paths.client_traffic_policy,
         )
     )
+    if opa_table_doc is not UNSET:
+        out.extend(
+            GateDiagnostic("ext_auth_source", "edge", msg)
+            for msg in diagnose_hosts_table(gate, opa_table_doc, table_file=paths.opa_table)
+        )
+    if envoy_proxy_doc is not UNSET:
+        out.extend(
+            GateDiagnostic("ext_auth_source", "edge", msg)
+            for msg in diagnose_filter_order(envoy_proxy_doc, path=paths.envoy_proxy)
+        )
+    if gated_policies is not UNSET:
+        sp_doc = security_policy_doc if isinstance(security_policy_doc, Mapping) else None
+        spec = sp_doc.get("spec") if sp_doc is not None else None
+        ext_auth = spec.get("extAuth") if isinstance(spec, Mapping) else None
+        out.extend(
+            GateDiagnostic("ext_auth_source", "edge", msg)
+            for msg in diagnose_gated_policies(
+                gate,
+                app_names,
+                gated_policies if isinstance(gated_policies, Mapping) else {},
+                gateway_ext_auth=ext_auth,
+                sp_path=paths.security_policy,
+            )
+        )
     return tuple(out)

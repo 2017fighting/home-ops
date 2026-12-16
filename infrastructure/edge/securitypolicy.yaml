@@ -1,45 +1,36 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
-# THE GATE (ADR-0030 D3). One object, Gateway-scoped: every route attached to the
-# edge is challenged, so an app opts OUT through the ONE policy table instead of
-# opting in. That inversion is the property ADR-0020 introduced and this object
-# preserves — a per-route SecurityPolicy would silently restore the old
-# hand-mounted shape (5 of 28 routes gated).
+# THE GATE (ADR-0030 D3 -> ADR-0085). One Gateway-scoped object: every route attached to
+# the edge is challenged by the ext_authz backend it names, so an app opts OUT through
+# the ONE policy table instead of opting in — the inversion ADR-0020 introduced and this
+# object preserves (a per-route SecurityPolicy used to mean the old 5-of-28 hand-mounted
+# shape).
 #
-# THE POLICY TABLE IS CASDOOR SINCE ADR-0078 (it was Authelia's `access_control`
-# until 2026-12-13): one `Site` per hostname and one `Permission` per question,
-# both in apps/casdoor/init-data-configmap.yaml, and the answer comes from
-# Casdoor's `/api/forward-auth`. A hostname with NO Site is a 403 there, which
-# is the same fail-closed direction as `failOpen: false` below — a new route is
-# unreachable until it is declared. Authelia is still deployed and its
-# `access_control` is still in git, unchanged: it is the rollback, and it is
-# also what check 4b holds the registry against until the retirement replaces
-# that reader with one that reads the Sites.
+# WHO ANSWERS SINCE ADR-0085: OPA (apps/opa), over `extAuth.grpc` at opa:9191. Its
+# decision comes from `apps/opa/configmap.yaml` (policy.rego + hosts.json): one row per
+# hostname, `gated` asks for an identity, everything else bypasses, an undeclared host
+# is denied. The previous answer was Casdoor's `/api/forward-auth` over `extAuth.http`
+# (ADR-0078) reached through the ADR-0079 fork — the grpc backend is why that fork is no
+# longer needed: OPA reads host/path from the subrequest Envoy actually sends.
 #
-# `scripts/checks/gate.py`'s `gate_policy` check asserts this file's contents (failOpen false, the
-# ext-authz path, the header sets) because the failure mode is an OPEN edge, not
-# an error: delete `failOpen` and the policy still validates; drop `cookie` from
-# headersToExtAuth and every user is simply logged out forever with no error
-# anywhere.
+# THE ROUTE-LEVEL HALF: the four `gated` names carry their own SecurityPolicy beside
+# their HTTPRoute (apps/<app>/securitypolicy.yaml) — a route-scoped policy OVERRIDES
+# this Gateway-scoped one (measured: "Overridden by other securityPolicies for these
+# routes"), so each carries this `extAuth` block again plus the `oidc` login. That is
+# why `headersToExtAuth` here and there must agree, and check 4c asserts it.
 #
-# header sets, verified against Envoy Gateway v1.10's API:
-#   - `headersToExtAuth` is REQUIRED, not a nicety. For an HTTP ext-authz backend
-#     Envoy Gateway forwards only Host, Method, Path, Content-Length and
-#     Authorization by default, and it COPIES what the request carries — it does
-#     not add anything. `cookie` is the session; `x-forwarded-for` is the client
-#     (ADR-0019 §4a's collapse). Nothing else is needed: this list can only
-#     forward headers the request carries, and the three the endpoint used to
-#     require (a host, a path, an original URL) are read from the subrequest
-#     itself by the four-line patch ADR-0079 ships — measured, because an
-#     `earlyRequestHeaders` value reaches backends and not the auth subrequest.
-#   - `headersToBackend` lives under `http` in this version. The names are
-#     Casdoor's (`X-Forwarded-User/Email/Groups`), not the `Remote-*` set
-#     Traefik's `authResponseHeaders` handed back — no app in the cluster reads
-#     either, so nothing changed on the app side.
+# `x-id-token` in `headersToExtAuth` is load-bearing: Envoy's oidc filter forwards the
+# ID token on that header (`forwardIDToken`, in the gated policy) and ext_authz runs
+# AFTER the oauth2 filter (`EnvoyProxy.spec.filterOrder`), so it is the identity OPA
+# verifies. Drop the header and every gated request is denied (or, worse, denied as
+# anonymous) with nothing red anywhere.
+#
+# `cookie` is still the session; `x-forwarded-for` is the client (ADR-0019 §4a's
+# collapse). `accept` / `authorization` / `proxy-authorization` ride along as before.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
-  name: authelia-ext-auth
+  name: edge-ext-auth
   namespace: networking
 spec:
   targetRefs:
@@ -47,11 +38,10 @@ spec:
       kind: Gateway
       name: edge
   extAuth:
-    # Fail CLOSED. Envoy Gateway's default is already false; it is written down
-    # because a gate that opens when the auth server is down is the one default
-    # nobody should have to infer from an API reference. Measured shape of the
-    # closed edge: killing the Casdoor pod turns every gated name into a 503,
-    # while already-issued OIDC tokens keep working (they are self-contained).
+    # Fail CLOSED. Envoy Gateway's default is already false; it is written down because
+    # a gate that opens when the auth server is down is the one default nobody should
+    # have to infer from an API reference (measured under ADR-0078: killing the auth pod
+    # turns the edge 503, while already-issued OIDC tokens keep working).
     failOpen: false
     headersToExtAuth:
       - accept
@@ -60,18 +50,13 @@ spec:
       - proxy-authorization
       - x-forwarded-proto
       - x-forwarded-for
-    http:
+      - x-id-token
+    grpc:
       backendRefs:
-        - name: casdoor
-          namespace: casdoor
-          port: 8000
-      # Casdoor's forward-auth endpoint — the one it documents for Traefik,
-      # Caddy and nginx. Reaching it cross-namespace needs the ReferenceGrant
-      # beside the Service (apps/casdoor/referencegrant.yaml); without it the
-      # policy is Accepted=False and Envoy answers 500 on every route it holds,
-      # which is fail-closed but silent until you read the controller log.
-      path: /api/forward-auth
-      headersToBackend:
-        - X-Forwarded-User
-        - X-Forwarded-Groups
-        - X-Forwarded-Email
+        # Reaching opa cross-namespace needs the ReferenceGrant in `opa`
+        # (apps/opa/referencegrant.yaml); without it the policy is Accepted=False,
+        # Envoy answers 500 on every route it holds, and the message lives only in
+        # the controller's log.
+        - name: opa
+          namespace: opa
+          port: 9191
