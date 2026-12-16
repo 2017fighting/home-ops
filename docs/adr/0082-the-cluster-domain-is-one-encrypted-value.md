@@ -83,6 +83,34 @@ exists to fix it, and the FluxInstance never updates. So the cutover carries one
 setting and the next reconcile is a no-op. Written down because it is a one-time, invisible
 ordering constraint: a reader who deletes the file and re-applies will meet it again.
 
+**The from-scratch order is different, and it is three steps, not one.** On an existing cluster
+the `flux-system` Kustomization already exists and the patch can land on it. A cluster built from
+nothing has no `ConfigMap/flux-system/cluster-settings` yet, so the very first root build fails for
+a second reason on top of the missing decryption: the root Kustomization's `postBuild` names a
+ConfigMap that does not exist. The order that works:
+
+1. **Decrypt and apply the ConfigMap directly**, before the root build ever runs:
+   `sops -d clusters/home/flux-system/cluster-settings.sops.yaml | kubectl apply -f -`.
+   Only the operator's machine has the age key, and `sops-age` has to hold it in the cluster for
+   Flux to decrypt the file itself later — that Secret is seeded with the same key material.
+2. **Patch `spec.decryption` onto the root Kustomization** with the `kubectl -n flux-system patch`
+   command above, once the Kustomization exists (the FluxInstance apply creates it).
+3. **Then let the repository take over.** The next reconcile finds the ConfigMap already in the
+   cluster and the decrypted document builds, so the file becomes the source of truth and the
+   manual `kubectl apply` is never repeated.
+
+**`optional: true` is NOT the fix for the missing ConfigMap.** It is the obvious guess and it is
+wrong, and the reason is worth writing down because it is invisible in the YAML: `substituteFrom`
+with `optional: true` tells the controller to proceed *as if the resource was present but empty,
+with no variables defined* (the field's own doc comment). An empty variable map then means there is
+nothing to substitute, so the substitution step is skipped and `${cluster_domain}` reaches the API
+server **literally** — an invalid `spec.nfs.server` on hardlink-substrate's PV, rejected as an
+immutable-field change. That is the 2026-12-15 regression (#754) this ADR exists to prevent,
+delivered by the fix that looks like it. A missing ConfigMap must fail the build, loudly, before
+anything reaches the cluster; that is the whole argument for ordering the manual `kubectl apply`
+first. This is also why strict substitution does not save you here: strict only rejects a variable
+the pass tried to resolve.
+
 **Substitution is STRICT, and that is what the first apply taught.** kustomize-controller fails a
 build on an undefined variable rather than passing it through, so the `postBuild` cannot be applied
 blanket-wide without first escaping the `${...}` that belong to somebody else. Two were real —

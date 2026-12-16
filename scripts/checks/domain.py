@@ -62,8 +62,8 @@ def _settings(snap: Snapshot, out: list[Finding]) -> None:
             _find(
                 "domain",
                 f"{SETTINGS} is missing — the Cluster Domain has no declaration, so every "
-                f"{PLACEHOLDER} in the repo substitutes to nothing (kustomize-controller leaves "
-                "an unknown variable AS-IS, non-strict, and the API server refuses the result)",
+                f"{PLACEHOLDER} in the repo is an UNDEFINED variable (substitution is strict, "
+                "ADR-0082: kustomize-controller fails the build rather than passing it through)",
             )
         )
         return

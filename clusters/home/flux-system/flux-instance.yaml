@@ -120,9 +120,12 @@ spec:
       # (`spec.nfs.server`) rejects the apply — the 2026-12-15 regression (#754). The root
       # build applies the ResourceSet objects themselves, so substituting here resolves the
       # token inside hardlink-substrate's template before the operator renders it; the
-      # PV/PVC keep applying directly, name-identical, an in-place no-op patch. Non-strict
-      # on purpose, same as the templates: only the ConfigMap's one key is replaced and any
-      # `${...}` an app owns survives untouched.
+      # PV/PVC keep applying directly, name-identical, an in-place no-op patch. Substitution
+      # IS strict, same as the templates (kustomize-controller v1.9.6 defaults
+      # StrictPostBuildSubstitutions to true; ADR-0082, "Substitution is STRICT"): the
+      # ConfigMap's one key is replaced, and any `${...}` an app owns must be escaped as
+      # `$${...}` (Flux's documented form, renders to `${...}`) or this root build fails.
+      # `${...}` inside a YAML comment is safe — kustomize drops comments before substitution.
       - target:
           kind: Kustomization
         patch: |-

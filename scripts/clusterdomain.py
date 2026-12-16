@@ -30,9 +30,11 @@ module must never do is leave `${...}` in the output.
 
 WHY NOT `envsubst`: it substitutes EVERY `${NAME}` it meets, including the ones apps own —
 dynacat's `${AUTH_SECRET_KEY}` and `${OIDC_CLIENT_SECRET}`, openlist's `sed 's|__JWT_SECRET__|'`
-shell — and it would blank them. The contract here is the same one Flux implements: only keys the
-ConfigMap actually declares are substituted, everything else passes through untouched (which is
-also why the Kustomizations are non-strict).
+shell — and it would blank them. The contract here is the same one Flux implements in its
+non-strict shape: only keys the ConfigMap actually declares are substituted. Flux itself runs
+STRICT (kustomize-controller v1.9.6 fails a build on an undefined variable, ADR-0082), so this
+module can be the lenient side without breaking a render — a token it meets and the ConfigMap does
+not declare is exactly the case a cluster build rejects.
 """
 
 from __future__ import annotations

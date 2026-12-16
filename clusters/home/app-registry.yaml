@@ -517,9 +517,15 @@ spec:
             # app's manifests is replaced HERE, by kustomize-controller, from the one
             # ConfigMap `cluster-settings` (decrypted by the root sync, so it exists
             # before any row reconciles — no dependsOn is owed and none is expressed).
-            # Non-strict on purpose: an app's own `${...}` (dynacat's `${AUTH_SECRET_KEY}`,
-            # openlist's shell interpolation) must survive untouched. Check 26 and the
-            # local domain scan are what catch a token that is not in the ConfigMap.
+            # Substitution IS strict (kustomize-controller v1.9.6 defaults
+            # StrictPostBuildSubstitutions to true; ADR-0082, "Substitution is STRICT, and that
+            # is what the first apply taught"): an undefined `${...}` FAILS THE BUILD, it is not
+            # passed through. So an app's own `${...}` (dynacat's `${AUTH_SECRET_KEY}`,
+            # openlist's init shell `${JWT_SECRET}`/`${DB_PASSWORD}`) must be escaped as
+            # `$${...}` — Flux's documented form, which renders to `${...}` — or this row goes
+            # BuildFailed, as seven did on the #754 merge until they were escaped. A `${...}`
+            # inside a YAML COMMENT is safe: kustomize drops comments before substituting.
+            # Check 26 catches a row that substitutes from nothing.
             postBuild:
               substituteFrom:
                 - kind: ConfigMap

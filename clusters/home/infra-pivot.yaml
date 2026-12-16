@@ -343,10 +343,15 @@ spec:
         # ConfigMap `cluster-settings` — 5 minutes after the root sync decrypts it. The
         # ConfigMap is NOT a dependency and needs none: it is applied by the root
         # Kustomization (the FluxInstance decryption patch), which is Ready before any
-        # rendered row reconciles. Substitution is deliberately non-strict (no
-        # `substitute.*` alongside): an app's own `${...}` — dynacat's `${AUTH_SECRET_KEY}`,
-        # openlist's shell — must survive untouched, and a typo'd token then reaches the
-        # cluster as-is instead of failing loudly. Check 26 is what catches that.
+        # rendered row reconciles. Substitution IS strict (kustomize-controller v1.9.6 defaults
+        # StrictPostBuildSubstitutions to true; ADR-0082, "Substitution is STRICT, and that is
+        # what the first apply taught"): an undefined `${...}` FAILS THE BUILD, so a typo'd
+        # token is loud rather than silent — that is the trade. An app's own `${...}`
+        # (dynacat's `${AUTH_SECRET_KEY}`, openlist's init shell) must be escaped as `$${...}`
+        # (Flux's documented form, renders to `${...}`) or the row goes BuildFailed, as seven
+        # did on the #754 merge until they were escaped. A `${...}` inside a YAML COMMENT never
+        # reaches substitution: kustomize drops comments first. Check 26 is what catches a row
+        # that substitutes from nothing.
         postBuild:
           substituteFrom:
             - kind: ConfigMap
