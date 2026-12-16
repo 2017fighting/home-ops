@@ -185,7 +185,11 @@ config volumes whose migration costs more than their I/O does.
   ~40–60 files/s and NFS writes at 5.7–7.9, so a budget taken from either alone is wrong — and
   `hath-upload-cache`'s ~3.0M files are therefore ~19 hours of sustained appliance load, not a
   window. The batch opens with a calibration for exactly this reason, and it is the step that
-  caught the first estimate being an ARC hit.
+  caught the first estimate being an ARC hit. That copy then landed at 437.7 of 453.5 GiB (#685,
+  measured 2026-12-13) with every directory complete and 1–4 files short per subdirectory — the
+  intake it outran — and no second pass was affordable, because a re-walk costs the same hours
+  whatever the byte delta is. So a live source is copied to a point in time, which
+  `docs/storage-snapshots.md` › "Migrate one PVC onto a tier" now states as the rule.
 - **`truenas-nfs-retain` outlives this batch without keeping its promise.** The eleven personal
   volumes are its only bound claims, and `docs/storage-snapshots.md` claims it has had none since
   2026-12-08 (they landed on the same day, in the same launch). After window 2 that sentence becomes

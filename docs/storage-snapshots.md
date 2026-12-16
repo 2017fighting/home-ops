@@ -218,7 +218,9 @@ kubectl -n "$ns" delete pvc "<old-claim>"
 ```
 
 For a `scratch` volume — and for a cache whose contents are cheaper to regenerate than to copy —
-skip the copy entirely and do only PR 1 + PR 2: the app fills the new claim itself.
+skip the copy entirely and do only PR 1 + PR 2: the app fills the new claim itself. When the bytes
+are worth keeping and the app cannot stop while they move, the copy runs to a **point in time**
+rather than to equality — see the live-writer clause below for what to record instead.
 
 **Two practicalities the batch-2 copies settled.** First, the copy's source is the old dataset's
 NFS path, not its claim: mount it with a direct `nfs:` volume (`server: truenas.example.com,
@@ -243,6 +245,27 @@ Verify a copy on three axes, because each one alone has lied at least once: `rsy
 --itemize-changes --delete` reporting zero pending entries, `du -sb` agreeing on both sides, and
 `find -type f | wc -l` agreeing on both sides. Then the delta pass is the same command, once more,
 after `scale --replicas=0`.
+
+**A source with a live writer cannot be copied to an exact result, and here the second pass is not
+cheap.** `hath-upload-cache` is the measured shape (2026-12-13, #685): **437.7 of 453.5 GiB** and
+**255/255** top-level directories complete, with a spot check of three subdirectories short by 1–4
+files each (1,372 → 1,368, 2,297 → 2,296, 3,277 → 3,273). None of that is a copy defect: the
+missing files are the intake the copy outran, 15.8 GiB of it over ~20 hours at ~50 files/s. The
+delta pass that makes every other copy in this section exact is a **full metadata walk** here
+whatever the byte delta is — another 16–20 hours across 3M files — so at this size "just run it
+twice" is a budgeting decision, not a handful of seconds.
+
+So decide which of three the volume is before the copy starts:
+
+- **the app can stop for the delta pass** — the ordinary case, and what the block above assumes:
+  quiesce, run the delta, and require all three axes to agree.
+- **the app cannot stop and it refills itself** (`hath`'s cache, `lancache-store`, any `scratch`
+  volume): accept the shortfall, and write the three measurements into the PR rather than a claim
+  of equality — bytes on both sides, directories completed, and a per-subdirectory file count.
+  A point-in-time gap is acceptable **only** for a volume whose app regenerates what is missing.
+- **the app cannot stop and it does not refill** (a library, a database, someone's state): do not
+  copy it live at all. Take the outage, or restore a snapshot ("Restore from a scheduled
+  snapshot") — a gap that nothing regenerates is data loss nobody notices until much later.
 
 ### A claim the chart names itself cannot be copied into, so it is recreated instead
 
