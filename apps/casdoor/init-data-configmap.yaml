@@ -32,7 +32,9 @@
 # HUMAN-ENFORCED: a row removed from the registry leaves its Site and its `gate`
 # redirectUri behind unless the same commit drops them here. lldap's, removed 2026-12-14,
 # is the worked example — and note that dropping an entry from this file does NOT delete
-# the object (see MERGE SEMANTICS below): the Site itself was deleted by hand.
+# the object (see MERGE SEMANTICS below): the Site itself was deleted by hand, and since
+# ADR-0083 there is a recipe for that instead of "in the UI" (its measured section, the
+# four API shapes that each fail with a misleading message).
 #
 # MERGE SEMANTICS (object/init_data.go, initDataMerge=true): a collection entry whose
 # owner/name already exists has the fields NAMED IN THE FILE written over it and is then

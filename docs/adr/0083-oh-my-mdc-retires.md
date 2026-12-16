@@ -119,7 +119,7 @@ collected by merging. Per ADR-0064's measured order (app → namespace → datab
 ```sh
 flux delete kustomization oh-my-mdc -n flux-system   # finalizer prunes HR/HTTPRoute/Secret, helm uninstalls
 kubectl delete ns oh-my-mdc                          # takes the `media` PVC (the namespace's own objects)
-kubectl -n database delete database pg-oh-my-mdc      # `databaseReclaimPolicy: delete` → DROP DATABASE
+kubectl -n database delete database pg-oh-my-mdc      # expect NotFound: the infra Kustomization prunes (see the measured section)
 kubectl -n database exec -i pg-1 -c postgres -- psql -U postgres -c 'DROP ROLE "oh-my-mdc"'
 kubectl delete pv media-hardlink-substrate-oh-my-mdc  # `Released` after the PVC went; data on TrueNAS untouched
 ```
@@ -132,3 +132,77 @@ declared set, so the next pod restart or reconcile will not bring it back.
 Read back: `kubectl get ns oh-my-mdc` → `NotFound`, `kubectl -n database get database` → no
 `pg-oh-my-mdc` row, `kubectl get pv | rg media-hardlink` → the six rows the substrate still renders,
 `kubectl -n oh-my-mdc get all` → `No resources found`, and `bash scripts/validate.sh` green.
+
+## Measured, after the live run (2026-12-15)
+
+The merge landed as `486a3e9b`, the App Registry's renderer dropped the row, and then the runbook
+above ran by hand — in the order written, with two corrections it earned:
+
+| what | before | after |
+|---|---|---|
+| `Kustomization/oh-my-mdc` | the app's, `42d` | deleted by hand; its finalizer pruned the inventory and helm-controller uninstalled `oh-my-mdc.v23` — `kubectl -n oh-my-mdc get all,httproute,secret` → `No resources found` |
+| the pod | `1/1 Running`, 24h | gone |
+| the namespace | `oh-my-mdc` | deleted; cluster-wide namespaces 50 → 49 |
+| cnpg database | 14 MB / 18 tables | **already dropped before the runbook's step 3** — see (1); databases 15 → 14 |
+| cnpg role | `oh-my-mdc` | `DROP ROLE` by hand, `pg_shdepend` 0 before it; 0 roles matching `%mdc%` |
+| substrate pair | PVC `media` `Bound`, PV `Retain` | the PVC went with the namespace, the PV stood `Released` and was deleted by hand; `media-hardlink-substrate-*` volumes 7 → 6 |
+| casdoor Site | 25 rows, `mdc.<zone>` among them | **survived the merge**, deleted through the API — see (3); 24 rows |
+| casdoor gate `redirectUris` | named `mdc.<zone>/caswaf-handler` | the field was overwritten by the next init-data merge, as ADR-0081 predicted — 0 `application` rows matching `%mdc%` |
+| `mdc.<zone>` | answered | **NXDOMAIN** — CoreDNS's `k8s_gateway` answers from live routes (ADR-0081's correction to its own "404") |
+
+**1. The Database CR never reached the runbook, because the infra Kustomization prunes.**
+`infrastructure/database/cnpg-cluster` is applied by `infra-database-cluster` — the infra pivot, not
+an App Registry row — and that Kustomization has no prune marker. Dropping the two files from its
+`kustomization.yaml` therefore deleted `pg-oh-my-mdc` on the merge reconcile, and the
+`cnpg.io/deleteDatabase` finalizer ran `DROP DATABASE` right there: step 3 answered `NotFound`, and
+`pg_database` had no `oh-my-mdc` when the role was dropped. This is the **opposite** of ADR-0064's
+ordering experience, and the difference is ownership rather than luck: the app's own objects are
+prune-disarmed by the App Registry template, the infrastructure's are not. The step stays in the
+runbook because a CR *can* survive (a removed finalizer, a suspended Kustomization), but a reader
+following it should expect `NotFound` and not read that as "somebody already hacked at the cluster".
+
+**2. cnpg still does not reap a role that leaves `managed.roles`.** Second measurement of ADR-0064's
+first lesson: the Cluster reconciled healthy with `oh-my-mdc` still in `pg_roles`, no condition and
+no event saying so. It owned nothing (`pg_shdepend` 0, because the database that owned its objects
+went with the CR), so `DROP ROLE "oh-my-mdc"` was plain and succeeded. That list declares roles; it
+does not delete them, which is now two retirements' worth of evidence rather than one.
+
+**3. The Site is removable without the UI — and the shape is what costs the time.** ADR-0069 and
+ADR-0081 both end this step with "delete it in the UI", which is why it kept being a manual errand.
+It is a single API trick, and the four ways to get it wrong are all misleading:
+
+```sh
+kubectl -n casdoor port-forward svc/casdoor 8000:8000 &
+ZONE=${ZONE:?the Cluster Domain, ADR-0082 — a substitution, never a literal in this repo}
+PW=$(sops -d apps/casdoor/casdoor-secret.sops.yaml | python3 -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["CASDOOR_INIT_ADMIN_PASSWORD"])')
+
+# `type=login` is REQUIRED. Without it /api/login answers HTTP 200 with
+#   {"status":"error","msg":"unknown response type: "} — which reads like a bad password.
+curl -s -c /tmp/cj -X POST 'http://localhost:8000/api/login?type=login' \
+  -H 'Content-Type: application/json' \
+  -d "$(python3 -c 'import json,sys;print(json.dumps({"application":"app-built-in","organization":"built-in","username":"admin","password":sys.argv[1],"autoSignin":True,"type":"login"}))' "$PW")"
+
+# COOKIE auth only. The login response's `data` is a session id, not an access token: sending it
+# as `Authorization: Bearer …` answers "Access token doesn't exist in database".
+curl -s -b /tmp/cj "http://localhost:8000/api/get-site?id=people/mdc.$ZONE" > /tmp/site.json
+
+# delete-site takes the Site OBJECT as its body, not the `id` query — an empty body answers
+# "invalid JSON: unexpected end of JSON input".
+python3 -c 'import json;print(json.dumps(json.load(open("/tmp/site.json"))["data"]))' > /tmp/site-body.json
+curl -s -b /tmp/cj -H 'Content-Type: application/json' -X POST \
+  http://localhost:8000/api/delete-site --data-binary @/tmp/site-body.json
+# → {"status":"ok","data":"Affected"} ; read back `select count(*) from site` → 24
+```
+
+**4. There was no TrueNAS half, and that is a property of the substrate, not of this app.** ADR-0064's
+third lesson was a CSI-provisioned claim, its `snap30d` dataset, its snapshot task and its NFS share.
+The Hardlink Substrate pair is a **static** NFS PV (ADR-0001): no driver, no `volumeHandle`, no
+dataset behind it, so deleting the PV had nothing on the appliance to clean and
+`mise run dataset-audit` stays quiet.
+
+Audits on the same day: `pvc-audit` OK (49 claims, 0 unexplained) and `va-audit` OK (42 attachments,
+none dangling or stuck). `ns-audit` reports one namespace — `rauthy`, declared nowhere and not this
+change — and `pv-audit` reports two `Released` `csi.truenas.io` volumes whose `claimRef`s are
+`database/pg-cluster-1` and `-2`, the cluster ADR-0080 parks data from. **Nothing in either finding
+names `oh-my-mdc`**, which is the point of running them: the retirement left no residue the family
+can see.
