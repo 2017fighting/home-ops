@@ -166,10 +166,16 @@ config volumes whose migration costs more than their I/O does.
   Nothing else in the batch is big enough for the difference to matter: the eleven personal volumes
   reserve 20 GiB each out of a claim they fill to ~1 GiB, which is 220 GiB of pool for 11 GiB of
   data — stated here so the next reader does not discover it in `zpool list`.
-- **Expansion on block is unverified here.** ADR-0055's class expansion is online because a dataset's
-  `refquota` is; a zvol goes through `csi-resizer` + the filesystem's own grow, which this repo has
-  never run. `hath-upload-cache`'s 544 GiB is the volume most likely to need it, and its header
-  currently promises the NFS behaviour.
+- **Expansion on block works, but it is not online.** ADR-0055's class expansion is online because a
+  dataset's `refquota` is; a zvol goes through `csi-resizer` and then the filesystem's own grow.
+  Measured 2026-12-16 on a throwaway `truenas-iscsi-scratch` claim (1 → 2 GiB, #704): the zvol and
+  its `refreservation` reached the new size within seconds and `/sys/block/<dev>/size` in the
+  running pod already read it, while the ext4 filesystem stayed at the old size behind
+  `Resizing`/`FileSystemResizePending` — the grow runs at NodePublish, so it waits for the next pod
+  start. Recreating the pod cleared both conditions: `capacity: 2Gi`, `df` 1.9G, the pre-existing
+  50 MiB byte-identical, a 1.2 GiB write at 790 MB/s. So `hath-upload-cache`'s 544 GiB can be
+  raised, at the price of one pod restart and the new size's reservation on the pool at once
+  (a zvol is fully reserved). Its header promised the NFS behaviour before this was run.
 - **The migration's unit of cost is a file, and neither direction is free.** Cold NFS reads run at
   ~40–60 files/s and NFS writes at 5.7–7.9, so a budget taken from either alone is wrong — and
   `hath-upload-cache`'s ~3.0M files are therefore ~19 hours of sustained appliance load, not a

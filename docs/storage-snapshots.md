@@ -48,6 +48,32 @@ see Known gaps). The three reads above, run by hand, are the whole check — and
 reports, for every dataset under a tier, its newest snapshot and the ids of the tasks still keyed to
 it, which answers the same question for the whole estate in one command.
 
+## Growing a claim in place
+
+Every class carries `allowVolumeExpansion: true`, so the request is always the same one line:
+
+```bash
+kubectl -n <ns> patch pvc <pvc> -p '{"spec":{"resources":{"requests":{"storage":"<new size>"}}}}'
+```
+
+**NFS: online**, as ADR-0055 says — the driver raises the dataset's `refquota`, the pod keeps
+running, and `df` shows the new size on its next read.
+
+**Block: two steps, and the second one is a pod restart.** Measured 2026-12-16 on a throwaway
+`truenas-iscsi-scratch` claim (1 → 2 GiB, #704): the patch returned at once, the zvol and its
+`refreservation` reached 2 GiB on the appliance within seconds, and `/sys/block/<dev>/size` inside
+the running pod already read the new size — but `df` still showed `973.4M` and the PVC carried
+`Resizing/True` **and** `FileSystemResizePending/True`. The filesystem is grown at **NodePublish**,
+so it waits for the next pod start. Deleting and recreating the pod cleared both conditions:
+`capacity` read `2Gi`, `df` read `1.9G`, the 50 MiB written before the patch were byte-identical
+(md5), and a 1.2 GiB write landed at 790 MB/s.
+
+Two consequences for a block claim. **Budget the restart** — the volume stays at its old size until
+the pod comes back, so grow `hath-cache` (the one claim large enough for the downtime to matter)
+while its app is idle. And **the reservation grows with the claim**: a zvol is fully reserved
+(ADR-0075), so 544 → 608 GiB takes another 64 GiB of pool the moment the zvol grows, not as the
+data arrives.
+
 ## Migrate one PVC onto a tier
 
 `spec.storageClassName` is immutable, so this is always "a new PVC, then move the data". The copy

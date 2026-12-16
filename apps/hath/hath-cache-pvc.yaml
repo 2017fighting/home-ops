@@ -25,10 +25,13 @@
 # still guarding a real runaway (cleaner wedged / limit raised). If the H@H
 # limit is ever raised, grow this PVC with it (~6% headroom over the limit).
 #
-# EXPANSION IS NOT THE NFS BEHAVIOUR ANY MORE. A dataset's `refquota` grows in place with no
-# pod restart; a zvol goes through `csi-resizer` and then the filesystem's own grow, which this
-# repo has never run on this cluster. Verify before relying on it, and prefer creating the
-# claim at the size the limit wants.
+# EXPANSION IS NOT THE NFS BEHAVIOUR. A dataset's `refquota` grows in place with no pod restart; a
+# zvol grows in two steps — `csi-resizer` raises the volume and its reservation within seconds,
+# and the ext4 filesystem is grown at the NEXT NodePublish, i.e. the next pod start (measured
+# 2026-12-16 on a throwaway claim, #704; `docs/storage-snapshots.md` › "Growing a claim in place").
+# So raising the H@H limit by growing this claim costs one restart, and the new size's whole
+# reservation lands on the pool at once — the reasons to still create it at the size the limit
+# wants, and to co-ordinate the two.
 #
 # It replaced a 544 Gi NFS claim of the same size (`hath-upload-cache`), retired once this one had
 # soaked: `Delete` destroyed the NFS dataset the moment its claim was pruned, which is why the two
