@@ -18,6 +18,9 @@ spec:
     matchLabels:
       app.kubernetes.io/name: hath
       app.kubernetes.io/instance: hath
+      # The release has two controllers (main + the egress proxy, ADR-0086); only
+      # the client pod declares the `main` port this endpoint targets.
+      app.kubernetes.io/controller: main
   podMetricsEndpoints:
     - port: main
       path: /metrics

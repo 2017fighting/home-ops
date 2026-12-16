@@ -136,7 +136,9 @@ class ModuleLoading(unittest.TestCase):
         a gate (and the moment a mistyped `data` key that stops matching gets caught).
         The COUNT is deliberately not in this docstring or the method name any more — it
         said "four" while the list held five, and a name that has to be re-counted is one
-        more thing to forget. The newest entry is qbittorrent's `warm.py` (#742): the
+        more thing to forget. The newest entry is hath's `proxy.py` (ADR-0086): the
+        in-cluster forward proxy its cache-fill downloads leave through, where the
+        script is the whole pod. Before that, qbittorrent's `warm.py` (#742): the
         initContainer that reads /config with O_DIRECT to warm the NAS's ARC, where a
         silent no-op would cost ~50 minutes of WebUI downtime and nothing else.
         """
@@ -145,6 +147,7 @@ class ModuleLoading(unittest.TestCase):
             [
                 "apps/casdoor/merge-script-configmap.yaml:data.merge.py",
                 "apps/egress-canary/configmap.yaml:data.canary.py",
+                "apps/hath/egress-proxy-configmap.yaml:data.proxy.py",
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
                 "apps/qbittorrent-private/configmap.yaml:data.announce.py",
                 "apps/qbittorrent-private/configmap.yaml:data.warm.py",

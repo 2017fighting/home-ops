@@ -39,6 +39,15 @@
 # Outbound to e-hentai domains is routed through the proxy by the router's upfront
 # rule, while RPC traffic to other H@H nodes hits the direct-pool rule.
 #
+# Cache-fill downloads (`srfetch` sources, plain HTTP :80 to bare IPs) have no
+# domain for that rule to match, so the direct pool sent them down the home line
+# and they were reset on send (ADR-0086). They now go through the in-cluster
+# forward proxy below (`--proxy`, see egress-proxy-configmap.yaml): that pod has
+# no egress label, so its egress leaves via the node address, falls to the
+# router's fallback (节点选择) and is proxied. RPC is unaffected — `src/rpc.rs`
+# hardcodes `no_proxy` and the tracker needs the home IP on that channel; the
+# direct label still gates it.
+#
 # Scheduling: none of its own — the `proxy` Workload Profile places it, which since
 # #199 means "any node". Nothing about this app needs a particular machine any more:
 # egress identity is the label above (ADR-0025) and inbound is the LB VIP, so a
@@ -50,11 +59,11 @@
 # it holds the client keys, not just galleries; see state-pvc.yaml).
 # Outbound control API (e-hentai settings POST / gallery fetch) used to go through
 # an explicit router proxy (`--proxy http://hath:<redacted>@192.168.9.1:7893`). That flag
-# is gone (2026-11-09): the node is no longer MAC-bypassed, so its 80/443 already
-# traverse mihomo's rules, and e-hentai is reachable that way without any proxy
-# configured (measured 2026-11-09 from a hostNetwork pod on the node, i.e. before
-# this ticket moved it off hostNetwork: 200 OK, and a non-listed
-# destination came back with a proxy chain). The RPC client never honoured the flag
+# was gone from 2026-11-09 until ADR-0086: the node is no longer MAC-bypassed, so its
+# 80/443 traverse honk's rules (`domain(geosite: ehentai) -> 节点选择`) without one. It
+# is back for a different reason — cache-fill downloads are bare-IP :80, which no
+# domain rule can see and the direct pool sends out direct — and it now points at the
+# in-cluster proxy below, not at the router. The RPC client never honoured the flag
 # anyway (`src/rpc.rs`: hardcoded `None` → `.no_proxy()`), so nothing that must
 # reach the H@H network was riding on it.
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -79,16 +88,21 @@ spec:
     name: app-template
     namespace: flux-system
   values:
-    defaultPodOptions:
-      labels:
-        # The egress-identity label (spec #206, ADR-0025). Without it, egress
-        # would leave from the node's own address, which is outside the direct
-        # pool, so the router would proxy it (ADR-0032). Leaving hostNetwork is a
-        # precondition: CiliumEgressGatewayPolicy selects endpoints, and
-        # hostNetwork pods have none.
-        home-ops.internal/egress: direct
     controllers:
       main:
+        # forceRename keeps the Deployment named `hath` (runbooks and vmrule alerts
+        # say `deploy/hath`): a second controller in this release would otherwise
+        # make app-template append the identifier to every controller's name too.
+        forceRename: hath
+        pod:
+          labels:
+            # The egress-identity label (spec #206, ADR-0025). Without it, egress
+            # would leave from the node's own address, which is outside the direct
+            # pool, so the router would proxy it (ADR-0032). Leaving hostNetwork is a
+            # precondition: CiliumEgressGatewayPolicy selects endpoints, and
+            # hostNetwork pods have none. On THIS controller only: the egress-proxy
+            # pod below must NOT carry it (ADR-0086).
+            home-ops.internal/egress: direct
         annotations:
           # `search` + `match` (on hath-env only), not `auto`: the controller rewrites
           # `hath-punch` on every public-port change and the client re-reads that file
@@ -193,6 +207,10 @@ spec:
               - --enable-metrics
               # See the comment above `args` — the scan-then-listen deadlock.
               - --force-background-scan
+              # Cache-fill downloads (bare-IP :80) through the in-cluster forward
+              # proxy — the direct pool resets them (ADR-0086,
+              # egress-proxy-configmap.yaml). The RPC client ignores this flag.
+              - --proxy=http://hath-egress-proxy.hath.svc:3128
             envFrom:
               - configMapRef:
                   name: hath-env
@@ -235,14 +253,99 @@ spec:
                   initialDelaySeconds: 5
                   periodSeconds: 60
                   failureThreshold: 60
+      # Forward HTTP proxy for hath's cache-fill downloads (ADR-0086). No egress
+      # label on purpose: its traffic is masqueraded to the node address, so the
+      # router's fallback proxies it. Its program is the `hath-egress-proxy`
+      # ConfigMap (egress-proxy-configmap.yaml), mounted at /app.
+      egress-proxy:
+        annotations:
+          # The program lives in a ConfigMap mounted into this pod; a script edit
+          # must roll it (the main controller uses `search` because its
+          # `hath-punch` ConfigMap changes without wanting a restart).
+          reloader.stakater.com/auto: "true"
+        pod:
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+        containers:
+          app:
+            image:
+              repository: library/python
+              tag: "3.15-alpine"
+              pullPolicy: IfNotPresent
+            command:
+              - python3
+              - /app/proxy.py
+            env:
+              # readOnlyRootFilesystem below: without this, Python writes
+              # __pycache__ next to the (read-only) script and the pod dies at
+              # start with an errno that looks nothing like its cause.
+              PYTHONDONTWRITEBYTECODE: "1"
+              PYTHONUNBUFFERED: "1"
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            ports:
+              - name: http
+                containerPort: 3128
+                protocol: TCP
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 64Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: http
+                  periodSeconds: 60
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: http
+                  periodSeconds: 10
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: http
+                  periodSeconds: 5
+                  failureThreshold: 24
     service:
       main:
         controller: main
+        # forceRename pins the LB Service's name: a second service in this release
+        # makes app-template append the identifier (`hath-main`) to every service
+        # name, and the VIP ownership row names `hath`.
+        forceRename: hath
         type: LoadBalancer
         loadBalancerIP: 192.168.9.71
         ports:
           main:
             port: 44388
+            protocol: TCP
+      egress-proxy:
+        controller: egress-proxy
+        ports:
+          http:
+            port: 3128
             protocol: TCP
     persistence:
       # cache on the dedicated `hath-cache` claim (declared beside this file in
@@ -309,3 +412,20 @@ spec:
             app:
               - path: /punch
                 readOnly: true
+      # The proxy's program (egress-proxy-configmap.yaml): the ConfigMap's data
+      # key IS the mount, /app/proxy.py. Not global: only the egress-proxy
+      # controller wants it.
+      egress-proxy-program:
+        type: configMap
+        name: hath-egress-proxy
+        advancedMounts:
+          egress-proxy:
+            app:
+              - path: /app
+                readOnly: true
+      egress-proxy-tmp:
+        type: emptyDir
+        advancedMounts:
+          egress-proxy:
+            app:
+              - path: /tmp
