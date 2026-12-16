@@ -61,7 +61,14 @@ data:
     		"headers": {"accept": "application/json"},
     		"cache": true,
     		"force_cache": true,
-    		"cache_duration": "300s",
+    		# SECONDS, and this name is load-bearing: the v0 spelling of this key (the bare word
+    		# cache_duration, with no force_ prefix) makes http.send return `eval_type_error: …
+    		# invalid request parameters(s)` with `status_code: 0` on THIS OPA — measured
+    		# 2026-12-16 against 1.23.2, whose `allowedKeyNames` (v1/topdown/http.go) carries
+    		# `force_cache_duration_seconds` and nothing else. `raise_error: false` below then
+    		# swallows it, `jwks` is undefined, and every gated host answers 403 for everybody,
+    		# with nothing red.
+    		"force_cache_duration_seconds": 300,
     		"timeout": "3s",
     		"raise_error": false,
     	})

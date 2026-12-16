@@ -342,6 +342,51 @@ class GateModelTest(unittest.TestCase):
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("`data['policy.rego']` is empty or absent", msgs[0])
 
+    def test_the_jwks_request_uses_keys_this_opa_accepts(self):
+        """The defect that made the gate 403 for everyone: `cache_duration` is not a v1 key.
+
+        Measured 2026-12-16 against opa 1.23.2 — `http.send` answers
+        `eval_type_error: … invalid request parameters(s): {"cache_duration"}` with
+        `status_code: 0`, and the policy's `raise_error: false` swallows it, so the JWKS never
+        loads and every gated host denies. A mention check, like the group one.
+        """
+        gate = _gate(
+            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["admins"]}},
+            pivot={},
+            routes={"lounge": ["lounge.example.com"]},
+        )
+        doc = _hosts_cm({"lounge.example.com": "gated"}, groups=["admins"])
+
+        # Both keys wrong at once: the v0 name, and `force_cache` with no duration.
+        doc["data"]["policy.rego"] = (
+            'package envoy.authz\n'
+            'jwks := body if { r := http.send({"url": u, "cache": true, "force_cache": true, '
+            '"cache_duration": "300s", "raise_error": false}); body := r.body }\n'
+            'permitted if { some g in row.groups; some h in claims.groups; g == h }\n'
+        )
+        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn('passes `"cache_duration"` to http.send', msgs[0])
+        self.assertIn("403 to everybody", msgs[0])
+        self.assertIn("'force_cache' set but 'force_cache_duration_seconds'", msgs[1])
+
+        doc["data"]["policy.rego"] = (
+            'package envoy.authz\n'
+            'jwks := body if { r := http.send({"url": u, "force_cache": true, "raise_error": false}); body := r.body }\n'
+            'permitted if { some g in row.groups; some h in claims.groups; g == h }\n'
+        )
+        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("'force_cache' set but 'force_cache_duration_seconds'", msgs[0])
+
+        doc["data"]["policy.rego"] = (
+            'package envoy.authz\n'
+            'jwks := body if { r := http.send({"url": u, "force_cache": true, '
+            '"force_cache_duration_seconds": 300, "raise_error": false}); body := r.body }\n'
+            'permitted if { some g in row.groups; some h in claims.groups; g == h }\n'
+        )
+        self.assertEqual(gatemodel.diagnose_hosts_table(gate, doc), ())
+
     def test_filter_order_put_oauth2_before_ext_authz(self):
         good = {"spec": {"filterOrder": [{"name": "envoy.filters.http.oauth2", "before": "envoy.filters.http.ext_authz"}]}}
         self.assertEqual(gatemodel.diagnose_filter_order(good), ())

@@ -565,6 +565,46 @@ def _rego_reads_groups(doc: object, *, table_file: str) -> list[str]:
     return []
 
 
+def _rego_jwks_params(doc: object, *, table_file: str) -> list[str]:
+    """The JWKS `http.send` must use keys THIS OPA accepts — `cache_duration` is not one.
+
+    THE DEFECT THIS CLOSES, measured 2026-12-16 against opa 1.23.2: `v1/topdown/http.go`'s
+    `allowedKeyNames` carries `force_cache_duration_seconds`, and a `"cache_duration"` key
+    (the v0 spelling) reaches the `default:` arm — `eval_type_error: http.send: operand 1
+    invalid request parameters(s): {"cache_duration"}`, `status_code: 0`. The policy passes
+    `raise_error: false`, so nothing logged and nothing failed loudly: `jwks` came back
+    undefined, `claims` with it, and every gated host answered 403 for EVERYBODY from the
+    commit that introduced the gate until this check existed.
+
+    A MENTION CHECK, for the same reason `_rego_reads_groups` is one: the package is text
+    here. It asserts the one key OPA rejects is absent and the one `force_cache` requires is
+    present — not that the request is otherwise well formed.
+    """
+    data = doc.get("data") if isinstance(doc, Mapping) else None
+    rego = data.get("policy.rego") if isinstance(data, Mapping) else None
+    if not isinstance(rego, str):
+        return []
+    out: list[str] = []
+    if '"cache_duration"' in rego:
+        out.append(
+            f"{table_file}: policy.rego passes `\"cache_duration\"` to http.send, which this "
+            f"OPA REJECTS (measured 2026-12-16: `eval_type_error: http.send: operand 1 invalid "
+            f"request parameters(s)` with `status_code: 0`, because v1's allowedKeyNames has "
+            f"`force_cache_duration_seconds` and no `cache_duration`). With `raise_error: false` "
+            f"the error is swallowed, `jwks` is undefined and every gated host answers 403 to "
+            f"everybody — which is exactly what happened. Use `\"force_cache_duration_seconds\": "
+            f"300` (an integer)"
+        )
+    if '"force_cache"' in rego and '"force_cache_duration_seconds"' not in rego:
+        out.append(
+            f"{table_file}: policy.rego sets `\"force_cache\"` without "
+            f"`\"force_cache_duration_seconds\"`, which OPA refuses outright ('force_cache' set "
+            f"but 'force_cache_duration_seconds' parameter is missing — measured) and "
+            f"`raise_error: false` swallows it, so the JWKS never loads"
+        )
+    return out
+
+
 def diagnose_hosts_table(
     gate: "hostclass.HostClasses",
     doc: object,
@@ -577,6 +617,7 @@ def diagnose_hosts_table(
     if hosts is None:
         return tuple(out)
     out.extend(_rego_reads_groups(doc, table_file=table_file))
+    out.extend(_rego_jwks_params(doc, table_file=table_file))
     servable = set(gate.hosts())
     for host in sorted(servable):
         answer = gate.class_of(host)

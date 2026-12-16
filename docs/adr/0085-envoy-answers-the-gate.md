@@ -253,3 +253,41 @@ Two things this amendment records because the code cannot:
   `policy.rego` and `hosts.json` — a friend **200**; a registered account in no group, a
   self-registered account with no `groups` claim, an `admins`-only account and no identity at all
   **403**; a `bypass` host **200**; an undeclared host **403**.
+
+## Amendment (2026-12-16) — the JWKS fetch never ran, so the gate denied everyone
+
+The gate above shipped answering **403 to every gated request, for every user, including the
+operator**, and nothing said so. Cause, measured on the live cluster the day it landed:
+
+```
+$ kubectl -n opa port-forward deploy/opa 18181:8181 &
+$ curl -s -X POST localhost:18181/v1/query -d '{"query":"data.envoy.authz.jwks"}'
+{}
+```
+
+`jwks` was undefined, so `claims` was undefined, so `gated` never fired. The Rego's `http.send`
+passed `"cache_duration": "300s"` — the v0 spelling. OPA 1.23.2's `v1/topdown/http.go`
+(`allowedKeyNames`) carries `force_cache_duration_seconds` and no `cache_duration`, so the request
+failed before any HTTP was made:
+
+```
+$ opa eval -d h4.rego 'data.t4.a'
+{"error": {"code": "eval_http_send_internal_error",
+           "message": "eval_type_error: http.send: operand 1 invalid request parameters(s): {\"cache_duration\"}"},
+ "status_code": 0}
+```
+
+and the policy's `raise_error: false` — there so a directory hiccup denies instead of erroring —
+swallowed it. The names had been dark since this ADR's commit, which is also the commit that
+deleted Casdoor's gate: the four gated hostnames had no working gate at all.
+
+Two things this amendment records, because the code cannot:
+
+- **The spike's proof did not cover this path.** The table above says a fixture `HS256` token
+  through a host the table asks returned 200 — a static-key harness, not the JWKS fetch. The one
+  builtin on the critical path (`http.send` against Rauthy) was never executed, offline or live,
+  before the gate replaced a working one.
+- **4c now asserts the two keys.** `scripts/gatemodel.py`'s `_rego_jwks_params` refuses
+  `"cache_duration"` and refuses `"force_cache"` without `"force_cache_duration_seconds"`, naming
+  the measurement. It is a mention check, as `_rego_reads_groups` is — the model does not run OPA
+  — but it is the check that would have caught this one.
