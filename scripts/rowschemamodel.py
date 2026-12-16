@@ -119,7 +119,7 @@ def _gate_class_field(schema: RowSchema, field: str, value: object) -> RowProble
             f"declares edge: {value!r}, which is not a Gate Class — the four are "
             f"{' | '.join(gateclass.NAMES)} (CONTEXT.md 'Gate Class', ADR-0020, "
             f"`scripts/gateclass.py`), and nothing outside that set classifies the row — "
-            f"check 4b cannot decide its Authelia bypass requirement (`native`/`machine` vs "
+            f"check 4c cannot decide its ext-auth requirement (`native`/`machine` vs "
             f"`sso`/`gated`), so forward-auth alignment on that hostname goes unverified",
         )
     ]
@@ -259,7 +259,7 @@ def _machine_paths_field(schema: RowSchema, field: str, value: object) -> RowPro
                     f"declares {field} entry {path!r} — expected a LITERAL request path like "
                     f"`/ext` (leading slash, no regex metacharacter). `/` itself is refused: "
                     f"`^/$` exempts every request, so it would be a whole-name bypass wearing a "
-                    f"path's clothes, and check 4b would report the host as `gated` while "
+                    f"path's clothes, and check 4c would report the host as `gated` while "
                     f"nothing of it is",
                 )
             )
@@ -268,7 +268,7 @@ def _machine_paths_field(schema: RowSchema, field: str, value: object) -> RowPro
             problems.append(
                 (
                     schema.label,
-                    f"declares {field} entry {path!r} twice — one hop, one entry; check 4b "
+                    f"declares {field} entry {path!r} twice — one hop, one entry; check 4c "
                     f"compares the SET against the policy table's `resources:`, so a repeat is "
                     f"noise that reads as two hops",
                 )
@@ -336,14 +336,14 @@ ROW_FIELDS: dict[str, RowField] = {
         _gate_class_field,
         "the row's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051) — "
         "gated | sso | native | machine. It renders nothing in Kubernetes: the K8s side "
-        "follows from the absence of a bypass rule in authelia's access_control. Since "
+        "is the `class` row in the gate's policy table (`apps/opa/configmap.yaml`, ADR-0085). Since "
         "ADR-0051 it has no Cloudflare consequence either — the public surface is the "
         "row's `public` field, not its class",
         no_external_reader=(
             "no file outside the two templates reads `edge`, and none should: ADR-0051 retired "
             "its Cloudflare consequence (`terraform/cloudflare/locals.tf` derives nothing from "
             "it), so the field's meaning survives in CONTEXT.md and `gateclass.py` and its one "
-            "remaining consequence — authelia's bypass table, check 4b — is not rendered from a "
+            "remaining consequence — the gate's policy table, check 4c — is not rendered from a "
             "row by either template"
         ),
     ),
@@ -389,13 +389,13 @@ ROW_FIELDS: dict[str, RowField] = {
         "holds that half, because it needs the row): `sso`/`native`/`machine` are exempt whole, "
         "and a path rule on one of those halves an exemption that must be whole. It renders "
         "NOTHING in Kubernetes and nothing else in this repo reads it as text — the policy "
-        "table's `resources:` line is written by hand in `apps/authelia/configmap.yaml`, and "
-        "check 4b compares the two, which is the whole point of declaring it here",
+        "table's `paths` is written by hand in `apps/opa/configmap.yaml`, and "
+        "check 4c compares the two, which is the whole point of declaring it here",
         no_external_reader=(
             "no file outside the two templates reads `machinePaths`, and none should: what it "
-            "describes is Authelia's `access_control` table, which is hand-written config "
-            "rather than rendered from a row. The declaration exists so check 4b can weigh "
-            "the path-scoped `bypass` rule against something a reviewer agreed to (the same "
+            "describes is the OPA table's `paths`, which is hand-written config "
+            "rather than rendered from a row. The declaration exists so check 4c can weigh "
+            "the path-scoped exemption against something a reviewer agreed to (the same "
             "shape `edge` has: a row field with no renderer and one consumer that compares it "
             "with the policy table)"
         ),
@@ -453,7 +453,7 @@ SCHEMAS = (
 )
 
 # Public names that must never carry `public: true` because they serve the IdP before any session.
-PROTECTED_PUBLIC_NAMES = ("authelia",)
+PROTECTED_PUBLIC_NAMES = ("rauthy",)
 
 
 def undescribed_kind(
@@ -564,7 +564,7 @@ def _machine_paths_row_problems(schema: RowSchema, row: dict, served: Collection
                 f"a GATED name leaves out of Ext Auth, so it belongs to `gated` alone (the one "
                 f"class whose ext-auth column is `none`). On `sso`/`native`/`machine` the name "
                 f"is already exempt whole, and a path-scoped rule there halves an exemption "
-                f"that must be whole — check 4b reports exactly that. Give the row "
+                f"that must be whole — check 4c reports exactly that. Give the row "
                 f"`edge: gated`, or drop the field",
             )
         )
@@ -572,7 +572,7 @@ def _machine_paths_row_problems(schema: RowSchema, row: dict, served: Collection
         problems.append(
             (
                 schema.label,
-                f"declares machinePaths but no route hostname derives from it — check 4b "
+                f"declares machinePaths but no route hostname derives from it — check 4c "
                 f"weighs the hop against the hostname `apps/{row.get('name')}/httproute.yaml` "
                 f"serves, so with that file missing, untracked or empty nothing compares with "
                 f"the policy table and the declared hop is a claim nobody checks",

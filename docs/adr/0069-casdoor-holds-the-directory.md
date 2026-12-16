@@ -1,6 +1,6 @@
 # Casdoor holds the directory; Authelia still holds the gate
 
-Status: Accepted (2026-12-10). **Amended 2026-12-14: lldap is retired** (the soak ended at ten days,
+Status: Accepted (2026-12-10). **Superseded by [ADR-0084](0084-rauthy-holds-the-directory.md) (2026-12-16): Casdoor is retired — Rauthy holds the directory.** **Amended 2026-12-14: lldap is retired** (the soak ended at ten days,
 not fourteen; see the amendment at the end — the rollback this ADR promised is now a snapshot
 rebuild). It reads [ADR-0020](0020-edge-gate-classes.md) (the Gate Class and
 the "one user store" claim this restates), [ADR-0026](0026-registry-retired-images-from-upstream.md)

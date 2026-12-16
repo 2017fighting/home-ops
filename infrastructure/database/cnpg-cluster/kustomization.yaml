@@ -21,8 +21,6 @@ resources:
   # username/password) with cnpg.io/reload=true so cnpg reloads it on change.
   # The Database CR creates the DB + owner role on `pg`; apps consume the
   # password from the matching Secret at runtime.
-  - role-password-authelia.sops.yaml
-  - pg-authelia.yaml
   - role-password-outline.sops.yaml
   - pg-outline.yaml
   - role-password-immich.sops.yaml
@@ -48,10 +46,6 @@ resources:
   # `pg-…`: scripts/dbsetsmodel.py reads every `pg-*.yaml` here as a Database CR's app.
   - role-password-agent-swarm-reader.sops.yaml
   - agent-swarm-reader-grants.yaml
-  # ADR-0069: Casdoor's directory database. The role is created by cluster-pg.yaml's
-  # managed.roles row, not by the Database CR — the two files ship together.
-  - role-password-casdoor.sops.yaml
-  - pg-casdoor.yaml
   # ADR-0083: Rauthy's directory database, the same pairing as Casdoor's above — the role
   # is a managed.roles row, the Database CR creates only the database.
   - role-password-rauthy.sops.yaml

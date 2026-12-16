@@ -1,6 +1,6 @@
 # Casdoor issues the tokens: the OIDC provider moves off Authelia one client at a time
 
-Status: Proposed (2026-12-13). Amends [ADR-0069](0069-casdoor-holds-the-directory.md) in one
+Status: Proposed (2026-12-13). **Superseded by [ADR-0084](0084-rauthy-holds-the-directory.md) (2026-12-16): Rauthy issues the tokens, Casdoor is retired.** Amends [ADR-0069](0069-casdoor-holds-the-directory.md) in one
 sentence — "Authelia stays the gate and the OIDC provider" — of which the second half stops being
 true here; the first half stands until [ADR-0078](0078-the-gate-answers-from-casdoor.md). It reads
 ADR-0069 for the directory's shape (the `people` organization, the group names as the contract) and

@@ -432,18 +432,30 @@ sebadob/rauthy#2111。
 
 **这也让 §10 的 Casdoor 退役不再被 Jellyfin 卡住**：Casdoor 的 `idm` Site 与 `pg-casdoor` 按浸泡计划退。
 
-## 10. 阶段 6：浸泡与退役
+## 10. 阶段 6：退役 —— Casdoor 与 Authelia 一起退（2026-12-16，浸泡取消）
 
-| 时间 | 动作 | 回滚面 |
-| --- | --- | --- |
-| 门切换后 2 周 | 退 **Casdoor**：`apps/casdoor/`、注册表行、`pg-casdoor` CR/role、`casdoor-secret.sops.yaml`、`init-data*`、fork 镜像（ADR-0079）注记 | OPA + Rauthy 在跑；Authelia 仍在 |
-| 再 2 周 | 退 **Authelia**：`apps/authelia/`、注册表行、`pg-authelia` CR/role、OIDC 残留、`gatemodel` 旧 reader | 只剩新组合；回滚=重建 |
+**决定**：不再等 2 周浸泡，Casdoor 与 Authelia 同一个 PR 删（operator 2026-12-16）。OIDC 七个
+client 已全部指向 Rauthy 并验证（#781/#784），门是 Envoy oidc + OPA（#776），Jellyfin 走 Rauthy
+LDAPS（0.38.4，#778/#780）—— 两个旧组件没有消费者了。
 
-同 PR 更新：`CONTEXT.md`（§14）、`docs/agents/commands.md`、`docs/edge-debugging.md`、
-`terraform/cloudflare/*` 的 Authelia 提法、ADR-0020/0030/0047/0051/0060/0061/0064/0065/0069/0077/0078/0079
-加 "superseded by ADR-0084/0085 in part" 的行。
+PR 内容：`apps/casdoor/`、`apps/authelia/` 整个删；`pg-casdoor`/`pg-authelia` CR + 它们的
+`role-password` SOPS + `cluster-pg.yaml` 的 managed role 两行；注册表两行、lanraragi/syncthing 的
+`deps: authelia`；OPA `hosts.json` 的 `authelia.` / `casdoor.` 两行；lint check 25（`checks/casdoor.py`）
+与 check 4b（`gate_bypass`）退役，`gatemodel.py` 的 Casdoor Site/Application/Permission reader 删掉
+（`read_opa_hosts`/`diagnose_hosts_table`/`diagnose_filter_order`/`diagnose_gated_policies` 保留）；
+`rowschemamodel.PROTECTED_PUBLIC_NAMES` 从 `authelia` 改 `rauthy`；测试与 golden 同步；CONTEXT.md
+（Gate Model / Ext Auth / User Directory / OIDC Provider / Machine Hop / Gate Class / Host Class）与
+ADR-0069/0077/0078 加 "superseded" 状态行。
 
----
+**合并后的集群侧收尾（不在 git，因为 prune 标记挡住了自动删）**：
+
+1. `kubectl delete ns casdoor authelia`（两个 Namespace 带 `prune: disabled`，Flux 不会删）；
+2. `DROP DATABASE casdoor; DROP DATABASE authelia; DROP ROLE casdoor; DROP ROLE authelia;`
+   （`cluster-pg.yaml` 的注释：managed role 行删除不会 reap，Database CR 先删再 DROP ROLE）；
+3. 清掉 `pg` 里遗留的 Casdoor/Authelia 对象（上面两条 SQL 就是全部）。
+
+**回滚**：`git revert` 该 PR 即恢复 apps/DB 声明；因为上面的手工删除不可逆，回滚后要重建
+Casdoor/Authelia 的数据库与 secret（两边的 SOPS 值在 git 历史里）。
 
 ## 11. 能力边界（写下来免得下次重踩）
 

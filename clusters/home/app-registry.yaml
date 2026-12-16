@@ -22,11 +22,11 @@
 #
 # `edge` is the app's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051).
 # Required on every app that has an HTTPRoute, ignored on the rest: `gated` (ext-auth
-# only), `sso` (no ext-auth — the app logs in itself, incl. casdoor's own admin login),
-# `native` (neither — its clients cannot speak browser auth), `machine` (neither — no
-# human, the credential is a token in the URL). It renders nothing in Kubernetes: the
-# K8s side follows from the absence of a bypass rule in authelia's `access_control`,
-# and scripts/lint.py asserts the two agree — so a row that loses its `native`/`machine`
+# only), `sso` (no ext-auth — the app logs in itself), `native` (neither — its clients
+# cannot speak browser auth), `machine` (neither — no human, the credential is a token in
+# the URL). It renders nothing in Kubernetes: the K8s side is the `class` entry in the
+# gate's policy table (apps/opa/configmap.yaml `hosts.json`, ADR-0085), and
+# scripts/lint.py asserts the two agree — so a row that loses its `native`/`machine`
 # marking becomes an app nobody can reach.
 #
 # `public` is the app's PUBLIC EXPOSURE (ADR-0051, optional): `public: true` keeps the
@@ -115,35 +115,12 @@ spec:
       public: true
       deps:
         - name: edge
-    - name: authelia
-      path: apps/authelia
-      edge: native
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: smtp-relay # Mail Relay (CONTEXT.md)
-        - name: edge
     - name: autosubs
       path: apps/autosubs
       deps:
         - name: storage
         - name: gpu-operator
         - name: jellyfin
-    # Casdoor (ADR-0069) — the user directory: it took lldap's role in 2026-12 and then
-    # replaced lldap outright (retired 2026-12-14). `sso` because a gate in front of the
-    # identity store authelia binds would be circular, and NOT `public:`: a friend who
-    # has not joined the tailnet still cannot reach the signup page, which the ADR records
-    # as an open part of the migration rather than a finished one.
-    # `infra-database-cluster` + `reflector`
-    # for pg-casdoor and the mirrored role Secret; `edge` because the web UI has a route.
-    # The LDAP port is ClusterIP-only and is not a route.
-    - name: casdoor
-      path: apps/casdoor
-      edge: sso
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: edge
     # The Solver (CONTEXT.md, ADR-0050): a stateless Cloudflare Turnstile /
     # cf_clearance solver, CLUSTER-ONLY — ClusterIP, no HTTPRoute, so no `edge:`
     # and nothing in either Cloudflare surface. Empty deps on purpose (the key is
@@ -238,7 +215,6 @@ spec:
       edge: gated
       deps:
         - name: edge
-        - name: authelia
     # magpie (ADR-0040): the model gateway, replacing bifrost (ADR-0037, retired
     # with it). `native` for the reason bifrost was: its callers present gateway
     # keys (`sk-magpie-key-…`), not browser sessions, so an ext-auth prompt would
@@ -298,7 +274,7 @@ spec:
     # `machine`, and NOT a Machine Hop: the only inbound path is `/ext`, a WebSocket each pi
     # extension dials with PISIG_TOKEN in its first `hello` FRAME. No browser ever reaches this
     # name (`/` is a 404 the relay serves on purpose), so the name is exempt from Ext Auth
-    # WHOLE — one line in authelia's bypass list — instead of one path of it. Slack reaches it
+    # WHOLE — a `bypass` row in the gate's table — instead of one path of it. Slack reaches it
     # never: Socket Mode dials OUT. Not `public:` — the pi machines are on the tailnet, and a
     # token-only endpoint stays off the internet unless a client cannot join one.
     #
@@ -362,7 +338,6 @@ spec:
       edge: gated
       deps:
         - name: edge
-        - name: authelia
     - name: vaultwarden
       path: apps/vaultwarden
       edge: native

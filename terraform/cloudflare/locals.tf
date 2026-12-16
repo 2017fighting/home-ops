@@ -9,8 +9,8 @@
 # hostname association) and `waf.tf` (the enforcing `block`) both read.
 #
 # `edge:` — the Gate Class — is deliberately NOT read here (ADR-0051). It keeps its meaning
-# (CONTEXT.md; `scripts/gateclass.py`) and its one consequence (the Authelia bypass table,
-# check 4b), but it no longer names a Cloudflare surface: the derivation below reads ONE row
+# (CONTEXT.md; `scripts/gateclass.py`) and its one consequence (the gate's policy table,
+# check 4c), but it no longer names a Cloudflare surface: the derivation below reads ONE row
 # field, and a `gated`/`sso` name that is not published simply does not resolve.
 #
 # WHAT WENT, so a reader does not go looking: `gated_hosts` (one Access application per

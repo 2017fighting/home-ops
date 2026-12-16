@@ -1,6 +1,6 @@
 # Envoy answers the gate: native OIDC, OPA decides
 
-Status: Proposed (2026-12-15). It replaces the *implementation* ADR-0078 chose (Casdoor's
+Status: Accepted (2026-12-16; proposed 2026-12-15). It replaces the *implementation* ADR-0078 chose (Casdoor's
 `/api/forward-auth`) and drops the component an earlier draft of this ADR named (Pomerium) —
 *What was measured* below is why. It keeps every
 property ADR-0078 established: one policy object on the Gateway, fail-closed, a policy table that

@@ -6,7 +6,7 @@ architecture review candidate 4):
 
   the contract    `ORDER` and `evaluate(snap)` — what `scripts/lint.py` calls;
   the checks      the standalone functions `ORDER` records (each addressable as `checks.<name>`)
-                  plus the six batch-evaluated `gate.GATE_CHECKS` (`fn=None`, run once via
+                  plus the four batch-evaluated `gate.GATE_CHECKS` (`fn=None`, run once via
                   `checks.gate.evaluate_all(snap)`) — `unrecorded_checks()` walks THIS module's
                   public surface and `ReportContractTest` asserts every record matches either
                   `checks.<name>` or `gate.GATE_CHECKS`;
@@ -36,7 +36,6 @@ from __future__ import annotations
 from lintrepo import Finding as _Finding
 from lintrepo import Snapshot as _Snapshot
 
-from . import casdoor as casdoor
 from . import docs_order as docs_order
 from . import domain as domain
 from . import gate as gate
@@ -51,7 +50,6 @@ from ._common import pivot_rows as pivot_rows
 from ._common import rows as rows
 from ._common import substrate_rows as substrate_rows
 from ._common import Check as _Check
-from .casdoor import casdoor_init as casdoor_init
 from .docs_order import adr_numbers as adr_numbers
 from .docs_order import docs as docs
 from .docs_order import key_order as key_order
@@ -109,12 +107,10 @@ from .storage_vip import vip_ownership as vip_ownership
 # rule, and it sits away from 14 in the order for it: the two read the same files but a
 # report's shape is not worth re-ordering for tidiness.
 #
-# The Gate Class is FIVE records (#411; ADR-0078 retired the sixth — `authelia_oidc`,
-# whose subject was Authelia's pbkdf2 `client_secret` digest and Casdoor's plaintext
-# comparison does not have one): `route_class`, `gate_bypass`, `gate_policy`,
-# `retired_route_filters` and `ext_auth_source`, listed in the order the one function
-# printed its findings — so the block still sits exactly where 4b sat and a red report
-# changes in its labels alone.
+# The Gate Class is FOUR records (#411; ADR-0078 retired `authelia_oidc` and 2026-12-16
+# retired `gate_bypass`, both with Casdoor): `route_class`, `gate_policy`,
+# `retired_route_filters` and `ext_auth_source`. `gate_bypass` (4b) went with Casdoor's Site table on 2026-12-16 —
+# the policy table is OPA's `hosts.json`, weighed by `ext_auth_source` (4c).
 #
 # THE NUMBER COLUMN is a citation key, not a position: it is the string a document
 # writes after the word "check" (`Check.number`). Three things it deliberately is not:
@@ -143,7 +139,6 @@ ORDER = (
     _Check("pivot", "4", pivot),
     _Check("registration_graph", "4d", registration_graph),
     _Check("route_class", None),
-    _Check("gate_bypass", "4b"),
     _Check("gate_policy", None),
     _Check("retired_route_filters", None),
     _Check("ext_auth_source", "4c"),
@@ -163,8 +158,6 @@ ORDER = (
     _Check("yaml_door", "22", yaml_door),
     _Check("adr_numbers", "23", adr_numbers),
     _Check("protocol_boundary", "24", protocol_boundary),
-    # 25 (Casdoor's two init_data layers agree, ADR-0077) is appended on the same rule.
-    _Check("casdoor_init", "25", casdoor_init),
     # 26 (the Cluster Domain is a substitution, ADR-0082) is appended on the same rule.
     _Check("cluster_domain", "26", cluster_domain),
 )

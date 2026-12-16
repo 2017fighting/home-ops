@@ -907,7 +907,9 @@ CITATION_SKIP = {".git", ".kubeconform-cache", "node_modules", ".venv"}
 # `scripts/cfmodel.py` (ADR-0051) — the Cloudflare comparison of Terraform's three
 # class-derived surfaces, gone because the derivation went. Neither number is reused, and
 # `public_surface` (the small check that replaced 18) declares None like the Gate Class's five.
-RETIRED_NUMBERS = {"15", "18"}
+# 25 retired with Casdoor's two-layer `init_data.json` and 4b with Casdoor's Site table
+# (both 2026-12-16, when Casdoor was deleted and ADR-0085's OPA table became the policy).
+RETIRED_NUMBERS = {"15", "18", "25", "4b"}
 
 
 # The two SHAPE IDIOMS #416 left in the readers, as CODE rather than as prose: `x or {}`
@@ -1721,7 +1723,7 @@ class ReportContractTest(unittest.TestCase):
         `retired_route_filters` read no row, so they owe nothing here.
         """
         order = [check.name for check in checks.ORDER]
-        for consumer in ("route_class", "gate_bypass", "registration_graph", "public_surface"):
+        for consumer in ("route_class", "registration_graph", "public_surface"):
             self.assertLess(order.index("row_schema"), order.index(consumer), order)
 
 
@@ -1741,19 +1743,18 @@ class LintCheckTest(FixtureTree):
     def test_the_spine_alone_is_green(self):
         """The control: every case below is a single edit away from this."""
         self.assertEqual(self.labels(), [])
-
     def test_report_order_is_the_old_module_scope_order(self):
         """Two findings from different checks: the earlier check's line comes first.
 
-        Pinned because ORDER is not the check numbering (5–9 ran before 4b in the
-        old module), and because the whole refactor promises identical output: a
-        reordering would change every failing report silently.
+        Pinned because ORDER is not the check numbering, and because the whole refactor
+        promises identical output: a reordering would change every failing report silently.
+        `gate_policy` (a broken Gateway policy) precedes `app_rules` (a hand-written
+        parentRef).
         """
         self.patch(
-            "apps/casdoor/init-data-configmap.yaml",
-            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
-            '        {"domain": "spine.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n'
-            '        {"domain": "ghost.${cluster_domain}", "casdoorApplication": "gate-bypass", "publicPaths": ["/"]},\n',
+            "infrastructure/edge/securitypolicy.yaml",
+            "failOpen: false",
+            "failOpen: true",
         )
         self.patch(
             "apps/spine/httproute.yaml",
@@ -1761,12 +1762,9 @@ class LintCheckTest(FixtureTree):
             "  parentRefs:\n    - name: edge\n      namespace: networking\n  hostnames:",
         )
         messages = [f.msg for f in self.findings()]
-        self.assertEqual(len(messages), 3, messages)
-        # 4b first (both its findings), then 5–9's route rule: the file's order,
-        # not the numbering.
-        self.assertTrue(messages[0].startswith("apps/casdoor/init-data-configmap.yaml bypasses ghost"), messages)
-        self.assertTrue(messages[1].startswith("apps/casdoor/init-data-configmap.yaml declares a Site for ghost"), messages)
-        self.assertTrue(messages[2].startswith("apps/spine: httproute.yaml hand-writes"), messages)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertTrue(messages[0].startswith("infrastructure/edge/securitypolicy.yaml"), messages)
+        self.assertTrue(messages[1].startswith("apps/spine: httproute.yaml hand-writes"), messages)
 
     # -- 1. registry --------------------------------------------------------
 
@@ -1780,10 +1778,9 @@ class LintCheckTest(FixtureTree):
             "    - name: spine\n      path: apps/spine",
             "    - name: ghost\n      path: apps/ghost",
         )
-        # [registry] for the missing row, [registry] for the app with none, and the lost
-        # class seen from each side: route_class's [route] (spine has a route, no row)
-        # and gate_bypass's [edge] (its bypass rule classifies nothing).
-        self.assertEqual(self.labels(), ["edge", "registry", "registry", "route"])
+        # [registry] for the missing row, [registry] for the app with none, and
+        # route_class's [route] for the route-bearing row that lost its class.
+        self.assertEqual(self.labels(), ["registry", "registry", "route"])
 
     def test_retired_profile_field(self):
         self.patch(
@@ -1795,11 +1792,11 @@ class LintCheckTest(FixtureTree):
 
     def test_edge_value_must_be_one_of_the_four(self):
         self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
-        # The value finding, plus 4b's "bypass with no classifying row": a value
-        # outside the vocabulary classifies nothing.
-        self.assertEqual(self.labels(), ["edge", "edge"])
+        # One finding: a value outside the vocabulary classifies nothing, and the policy
+        # table has no row to weigh it against (the row's hostname is no longer classed).
+        self.assertEqual(self.labels(), ["edge"])
         msg = next(m for m in self.messages() if "declares edge:" in m)
-        self.assertIn("check 4b", msg)
+        self.assertIn("check 4c", msg)
         self.assertNotIn("gated_hosts", msg)
 
     # -- the ResourceSet document's own shape is 1b's (#416) -----------------
@@ -2030,38 +2027,9 @@ class LintCheckTest(FixtureTree):
 
     # -- the Gate Class, one subject per check (Snapshot adapters; pure rules in test_gatemodel.py)
 
-    def test_route_class_and_gate_bypass_adapt_snapshot_and_hostclasses(self):
+    def test_route_class_adapts_snapshot_and_hostclasses(self):
         self.patch("clusters/home/app-registry.yaml", "      edge: sso\n", "")
-        self.assertEqual(self.labels(), ["edge", "route"])
-
-        self.setUp()
-        self.patch("clusters/home/infra-pivot.yaml", "      edge: machine", "      edge: gated")
-        self.patch(
-            "apps/opa/configmap.yaml",
-            '"flux-webhook.${cluster_domain}": {"class": "bypass"}',
-            '"flux-webhook.${cluster_domain}": {"class": "gated"}',
-        )
-        self.assert_only("edge")
-        self.assertTrue(
-            self.messages()[0].startswith(
-                "flux-webhook.${cluster_domain} is gated but its Site's publicPaths [\"/\"] makes the "
-                "WHOLE hostname public"
-            )
-        )
-
-    def test_unparseable_init_data_reports_edge_not_cannot_run(self):
-        """`gatemodel` reads `init-data.json` once; unparseable JSON stays an `[edge]` finding.
-
-        Two labels, not one: check 25 names the same broken layer (`initdata`), because the
-        overlay's key set is compared with the placeholders in exactly this text.
-        """
-        self.patch(
-            "apps/casdoor/init-data-configmap.yaml",
-            '    {\n      "sites": [',
-            '    {\n      "sites": [,',
-        )
-        self.assertEqual(self.labels(), ["edge", "initdata"])
-        self.assertIn("does not parse", "\n".join(self.messages()))
+        self.assertEqual(self.labels(), ["route"])
 
     def test_gate_policy_and_ext_auth_source_adapt_missing_and_edited_edge_policies(self):
         self.delete("infrastructure/edge/securitypolicy.yaml")
@@ -2542,37 +2510,6 @@ class LintCheckTest(FixtureTree):
         self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
 
-    def test_an_unreadable_data_reaches_the_gate_model_at_last(self):
-        """The ticket's own consequence: `_authelia_model`'s `data:` guard was unreachable.
-
-        A crash in check 14 took the whole run down BEFORE the model could answer "no config
-        text at all", so that guard was a sentence nobody could execute through the gate.
-        Two subjects of one broken file are now two findings: the shape (14's, which names
-        it) and the unreadable policy table (4b's).
-        """
-        self.write(
-            "apps/casdoor/init-data-configmap.yaml",
-            """\
-            apiVersion: v1
-            kind: ConfigMap
-            metadata:
-              name: casdoor-init-data
-              namespace: casdoor
-            data: 7
-            """,
-        )
-        self.assertEqual(self.labels(), ["edge", "initdata", "storage"])
-        messages = self.messages()
-        self.assertTrue(
-            any("`init-data.json` is empty or absent" in m for m in messages), messages
-        )
-        self.assertTrue(
-            any(m.startswith("apps/casdoor/init-data-configmap.yaml: `data` is int") for m in messages),
-            messages,
-        )
-
-    # -- 16. the frozen record ----------------------------------------------
-
     def test_an_addition_to_the_frozen_record(self):
         self.write("docs/superpowers/plans/2026-11-21-new-plan.md", "frozen\n")
         self.assert_only("superpowers")
@@ -2756,9 +2693,9 @@ class RowSchemaTest(FixtureTree):
         self.assertIn("not a Gate Class", finding.msg)
 
     def test_a_registry_row_with_a_misspelled_gate_class(self):
-        """Cascade: invalid `edge:` produces both 1b's value finding and 4b's `[edge]` finding."""
+        """A misspelled `edge:` is 1b's value finding — the policy table has no row to weigh."""
         self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
-        self.assertEqual(self.labels(), ["edge", "edge"])
+        self.assertEqual(self.labels(), ["edge"])
 
     def test_public_true_on_a_native_row_is_the_legal_combination(self):
         """`HostClasses.hosts_of` wiring allows a routed `native` row with `public: true`."""
@@ -2851,7 +2788,7 @@ class RowSchemaTest(FixtureTree):
             "    - name: spine\n      path: apps/spine\n",
             "    - path: apps/spine\n",
         )
-        self.assertEqual(self.labels(), ["edge", "registry", "registry", "route"])
+        self.assertEqual(self.labels(), ["registry", "registry", "route"])
         (finding,) = self.schema_findings()
         self.assertIn("input row #3 is", finding.msg)
         self.assertIn("not a mapping with a `name`", finding.msg)
@@ -3160,97 +3097,6 @@ class KeyOrderTest(FixtureTree):
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("apps/three/multi.yaml (document 2)", lines[0])
-
-
-class CasdoorInitLayersTest(FixtureTree):
-    """The unnumbered check behind ADR-0077's two-layer init_data.json.
-
-    Its own spine rather than `SPINE`: it reads exactly two files and compares two sets of
-    strings — the `@@SECRET <key>@@` placeholders in the plaintext skeleton's embedded JSON
-    against the `stringData` KEYS of the SOPS overlay, which sops leaves in plaintext around
-    the encrypted values. Both directions are a finding, and neither needs the age key: that
-    is the whole reason the policy table is plaintext and the secrets are a separate layer
-    (CI never decrypts SOPS in this repo).
-
-    A case asserts this check's verdict alone, through `checks.casdoor_init`.
-    """
-
-    SKELETON = "apps/casdoor/init-data-configmap.yaml"
-    OVERLAY = "apps/casdoor/init-data.sops.yaml"
-
-    def skeleton(self, *placeholders: str) -> str:
-        apps = "".join(
-            f'    {{"name": "app{i}", "clientSecret": "@@SECRET {p}@@"}}' + ("," if i < len(placeholders) - 1 else "")
-            for i, p in enumerate(placeholders)
-        )
-        embedded = "{\n  \"applications\": [\n" + apps + "\n  ]\n}"
-        body = "".join(f"    {line}\n" for line in embedded.splitlines())
-        return (
-            "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: casdoor-init-data\n"
-            "data:\n  init-data.json: |\n" + body
-        )
-
-    @staticmethod
-    def overlay(*keys: str) -> str:
-        string_data = "".join(f"  {k}: ENC[AES256_GCM,data:AA==,iv:AA==,tag:AA==,type:str]\n" for k in keys)
-        return (
-            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: casdoor-init-secrets\n"
-            "stringData:\n" + string_data + "sops:\n    mac: ENC[AES256_GCM,data:AA==]\n"
-        )
-
-    def lines(self) -> list[str]:
-        return [ f"{f.check}: {f.msg}" for f in checks.casdoor_init(self.snapshot())]
-
-    def test_absent_layers_are_not_a_finding(self):
-        """A tree without either layer is not this check's subject."""
-        self.assertEqual(self.lines(), [])
-
-    def test_agreeing_layers_are_green(self):
-        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret", "certs.c.privateKey"))
-        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret", "certs.c.privateKey"))
-        self.assertEqual(self.lines(), [])
-
-    def test_a_placeholder_without_its_secret(self):
-        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret", "certs.c.privateKey"))
-        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret"))
-        (line,) = self.lines()
-        self.assertIn("names secret 'certs.c.privateKey'", line)
-
-    def test_a_secret_nobody_references(self):
-        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret"))
-        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret", "apps.z.clientSecret"))
-        (line,) = self.lines()
-        self.assertIn("never references", line)
-        self.assertIn("'apps.z.clientSecret'", line)
-
-    def test_a_plaintext_value_in_the_overlay(self):
-        """The overlay that was never encrypted: readable as a dict, and wrong.
-
-        More specific than `sops_recipient` (check 21), which declines a file with no
-        `sops:` block as "on its way to being encrypted" — this check cannot decline it,
-        because it would then compare a plaintext secret as if it were a key.
-        """
-        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret"))
-        text = self.overlay("apps.a.clientSecret").replace(
-            "ENC[AES256_GCM,data:AA==,iv:AA==,tag:AA==,type:str]", "hunter2"
-        )
-        self.write(self.OVERLAY, text)
-        (line,) = self.lines()
-        self.assertIn("plaintext values under stringData", line)
-
-    def test_a_placeholder_that_is_not_the_whole_value(self):
-        """`@@SECRET k@@` embedded in a longer string is NOT a placeholder — merge.py
-        matches the whole value — so it is not this check's business either; the two must
-        agree on that or the check flags what the merge would leave alone."""
-        self.write(self.SKELETON, self.skeleton("apps.a.clientSecret").replace(
-            '"@@SECRET apps.a.clientSecret@@"', '"prefix @@SECRET apps.a.clientSecret@@"'
-        ))
-        self.write(self.OVERLAY, self.overlay("apps.a.clientSecret"))
-        findings = self.lines()
-        # the placeholder is no longer named, so the overlay key is unreferenced: ONE finding,
-        # and it is the unreferenced-secret one, not a fake placeholder match
-        self.assertEqual(len(findings), 1, findings)
-        self.assertIn("never references", findings[0])
 
 
 class SopsRecipientTest(FixtureTree):

@@ -54,8 +54,8 @@
 # A row that owns an HTTPRoute carries `edge:` — its Gate Class (CONTEXT.md
 # "Gate Class"; `monitoring`, `flux-webhook` and `punch` below do). A class outside
 # the four is check 1b's finding, and a route-bearing row with NO class is filed by
-# name too (`route_class`) — the class is what check 4b weighs the Authelia bypass
-# table against. `edge` is deliberately absent on a row whose route is not a real
+# name too (`route_class`) — the class is what check 4c weighs the gate's policy
+# table (apps/opa/configmap.yaml) against. `edge` is deliberately absent on a row whose route is not a real
 # name (`edge`, below — its comment says why).
 #
 # A row may also say `public: true` (ADR-0051) — and ONE infra row does:
@@ -204,12 +204,12 @@ spec:
         - name: infra-sources
         - name: gateway-api-crds
     # VictoriaMetrics k8s-stack + Grafana (grafana.${cluster_domain}, OIDC). SOPS.
-    # edge: sso — Grafana is an OIDC client of the OIDC Provider (Casdoor, ADR-0077;
-    # Authelia until 2026-12-13), and its route is not an App
-    # Registry row, so its Gate Class is declared here: check 4b reads BOTH ResourceSets'
+    # edge: sso — Grafana is an OIDC client of the OIDC Provider (Rauthy, ADR-0084;
+    # Casdoor until 2026-12-16), and its route is not an App
+    # Registry row, so its Gate Class is declared here: check 4c reads BOTH ResourceSets'
     # rows into one table (CONTEXT.md "Gate Class Table"), so this row's hostname is
-    # compared with the gate's policy table exactly as an app row's is (authelia's
-    # `access_control` until ADR-0078 moves it into casdoor's init_data).
+    # compared with the gate's policy table (`apps/opa/configmap.yaml`) exactly as an
+    # app row's is.
     - name: monitoring
       path: infrastructure/monitoring
       edge: sso
@@ -251,9 +251,9 @@ spec:
     # on exactly that and would page from the first evaluation onward.
     #
     # edge: machine — punchd is a shell script on a timer: no browser, no session, the
-    # credential is a bearer token. The Authelia bypass half is one line in
-    # apps/authelia/configmap.yaml, and check 4b compares it against THIS row: since #412
-    # both ResourceSets' rows feed the Gate Class table, so an infra hostname needs no
+    # credential is a bearer token. Its `bypass` row in apps/opa/configmap.yaml's
+    # hosts.json is what exempts it, and check 4c compares that against THIS row: both
+    # ResourceSets' rows feed the Gate Class table, so an infra hostname needs no
     # exception list beside the check (the retired NON_APP_BYPASS was that list).
     #
     # deps: monitoring is NOT cosmetic — this root carries a VMRule and a VMServiceScrape,

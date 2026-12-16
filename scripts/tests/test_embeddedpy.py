@@ -26,9 +26,7 @@ a suite asserting that would be a second gate that could pass while the first fa
 Usage: uv run scripts/tests/test_embeddedpy.py   (a stage of validate:checks)
 """
 
-import json
 import pathlib
-import shutil
 import sys
 import tempfile
 import textwrap
@@ -145,7 +143,6 @@ class ModuleLoading(unittest.TestCase):
         self.assertEqual(
             [s.where for s in embeddedpy.discover(SCRIPTS.parent)],
             [
-                "apps/casdoor/merge-script-configmap.yaml:data.merge.py",
                 "apps/egress-canary/configmap.yaml:data.canary.py",
                 "apps/hath/egress-proxy-configmap.yaml:data.proxy.py",
                 "apps/qbittorrent-private/configmap.yaml:data.init_conf.py",
@@ -169,80 +166,6 @@ class ModuleLoading(unittest.TestCase):
         with self.assertRaises(LookupError) as err:
             embeddedpy.source(self.REAL, "absent.py")
         self.assertIn("data.absent.py", str(err.exception))
-
-
-class CasdoorMergeScript(unittest.TestCase):
-    """merge.py (ADR-0077) against the three mounts it sees in the pod: /skeleton, /secrets,
-    /init-data. The paths are module constants, so each case loads a fresh module and
-    rewrites them to a tempdir — the same indirection the pod's volumes provide.
-
-    Every case is a contract the HelmRelease's header states: a missing secret stops the
-    pod, an unreferenced secret stops the pod, a Secret volume's `..data` symlink directory
-    is not a key, and the happy path substitutes every PEM and secret byte-for-byte.
-    """
-
-    WHERE = "apps/casdoor/merge-script-configmap.yaml"
-
-    def setUp(self) -> None:
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        for d in ("skeleton", "secrets", "init-data"):
-            (self.tmp / d).mkdir()
-        self.mod = embeddedpy.module("merge", self.WHERE, "merge.py")
-        self.mod.SKELETON = self.tmp / "skeleton/init-data.json"
-        self.mod.SECRETS = self.tmp / "secrets"
-        self.mod.OUT = self.tmp / "init-data/init_data.json"
-        self.sk = {"certs": [{"name": "c", "privateKey": "@@SECRET certs.c.privateKey@@"}],
-                   "applications": [{"name": "a", "clientSecret": "@@SECRET apps.a.clientSecret@@"}]}
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def write_skeleton(self, doc) -> None:
-        self.mod.SKELETON.write_text(json.dumps(doc), encoding="utf-8")
-
-    def write_secret(self, key: str, value: str) -> None:
-        (self.mod.SECRETS / key).write_text(value, encoding="utf-8")
-
-    def run_merge(self) -> int:
-        # merge.py exits 1 through `fail`; a plain `SystemExit` is the signal, not an exception
-        try:
-            self.mod.main()
-        except SystemExit as e:
-            return int(e.code or 0)
-        return 0
-
-    def test_substitutes_every_secret_byte_for_byte(self):
-        pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n"
-        self.write_skeleton(self.sk)
-        self.write_secret("certs.c.privateKey", pem)
-        self.write_secret("apps.a.clientSecret", "s3cret")
-        self.assertEqual(self.run_merge(), 0)
-        out = json.loads(self.mod.OUT.read_text(encoding="utf-8"))
-        self.assertEqual(out["certs"][0]["privateKey"], pem)
-        self.assertEqual(out["applications"][0]["clientSecret"], "s3cret")
-
-    def test_a_placeholder_without_its_secret_stops_the_pod(self):
-        self.write_skeleton(self.sk)
-        self.write_secret("apps.a.clientSecret", "s3cret")  # certs.c.privateKey absent
-        self.assertEqual(self.run_merge(), 1)
-        self.assertFalse(self.mod.OUT.exists())
-
-    def test_an_unreferenced_secret_stops_the_pod(self):
-        self.write_skeleton(self.sk)
-        self.write_secret("certs.c.privateKey", "pem")
-        self.write_secret("apps.a.clientSecret", "s3cret")
-        self.write_secret("apps.z.clientSecret", "orphan")
-        self.assertEqual(self.run_merge(), 1)
-
-    def test_a_secret_volumes_dotdot_dirs_are_not_keys(self):
-        """A Secret volume renders each key as a file beside `..data/` and a timestamped
-        `..YYYY_...` symlink directory; neither is a key, so neither may count as orphaned."""
-        (self.mod.SECRETS / "..data").mkdir()
-        (self.mod.SECRETS / "..2026_12_13_00_00_00.123").mkdir()
-        self.write_skeleton(self.sk)
-        self.write_secret("certs.c.privateKey", "pem")
-        self.write_secret("apps.a.clientSecret", "s3cret")
-        self.assertEqual(self.run_merge(), 0)
 
 
 class ZeroMatch(unittest.TestCase):

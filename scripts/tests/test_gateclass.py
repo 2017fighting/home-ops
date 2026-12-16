@@ -296,13 +296,13 @@ class RealFilesTest(unittest.TestCase):
                 out.setdefault(classified.klass.name, set()).add(host)
         return out
 
-    def gate_model(self) -> gatemodel.GateModel:
-        doc = yamlio.load(
-            (REPO / "apps/casdoor/init-data-configmap.yaml").read_text(encoding="utf-8")
-        )
-        model = gatemodel.read_init_data_configmap(doc)
-        self.assertEqual(model.diagnostics, (), "the real policy table must read clean")
-        return model
+    def hosts_table(self) -> dict[str, dict]:
+        """The OPA policy table (ADR-0085): {host: {"class", "paths"}} from the real file."""
+        doc = yamlio.load((REPO / "apps/opa/configmap.yaml").read_text(encoding="utf-8"))
+        rows, msgs = gatemodel.read_opa_hosts(doc)
+        self.assertEqual(msgs, [], "the real policy table must read clean")
+        assert rows is not None
+        return rows
 
     def test_a_public_row_is_legal_and_exercised(self):
         """The `public` field against the real rows: at least one, and its class may publish."""
@@ -323,14 +323,13 @@ class RealFilesTest(unittest.TestCase):
         )
 
     def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
-        """Assert `gateclass.ROWS` matches the real `sites[]` per Gate Class.
+        """Assert `gateclass.ROWS` matches the real `hosts.json` per Gate Class.
 
         A `gated` row that declares `machinePaths` (ADR-0061, CONTEXT.md "Machine Hop") is the
         one case the two columns do not settle alone: its hostname is exempt on the declared
-        paths and gated everywhere else, which `gatemodel.Exposure.PARTIAL` states. Iterating
-        the ROWS is what lets the declaration be read — `hosts_by_class` keeps only the class.
+        paths and gated everywhere else, which the table states as `paths`.
         """
-        model = self.gate_model()
+        table = self.hosts_table()
         gate = self.gate()
         seen: set[str] = set()
         for name, row in self.registry_rows().items():
@@ -343,23 +342,12 @@ class RealFilesTest(unittest.TestCase):
             seen.add(klass.name)
             hops = tuple(row.get("machinePaths") or ())
             for host in sorted(served):
-                site = model.site(host)
-                self.assertIsNotNone(site, (klass.name, host))
-                if klass.ext_auth is gateclass.ExtAuth.BYPASS:
-                    expected = gatemodel.Exposure.WHOLE
-                elif hops:
-                    expected = gatemodel.Exposure.PARTIAL
-                else:
-                    expected = gatemodel.Exposure.NONE
-                self.assertIs(site.exposure, expected, (klass.name, host, site))
-                expected_app = (
-                    gatemodel.BYPASS_APPLICATION
-                    if klass.ext_auth is gateclass.ExtAuth.BYPASS
-                    else gatemodel.GATE_APPLICATION
-                )
-                self.assertEqual(site.application, expected_app, (klass.name, host, site))
-                if hops:
-                    self.assertEqual(tuple(site.public_paths), hops, (klass.name, host, site))
+                entry = table.get(host)
+                self.assertIsNotNone(entry, (klass.name, host))
+                expected = "gated" if klass.ext_auth is gateclass.ExtAuth.NONE else "bypass"
+                self.assertEqual(entry["class"], expected, (klass.name, host, entry))
+                if klass.ext_auth is gateclass.ExtAuth.NONE:
+                    self.assertEqual(tuple(entry["paths"]), hops, (klass.name, host, entry))
         for row in gateclass.ROWS:
             self.assertIn(row.name, seen, f"no real route hostname for class {row.name} — the control is vacuous")
 

@@ -152,7 +152,6 @@ class Check:
 
 SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
 POOL = "infrastructure/cilium/ippool.yaml"
-CASDOOR_INIT_DATA = "apps/casdoor/init-data-configmap.yaml"
 # The live gate policy table (ADR-0085): OPA's hosts.json, asserted by check 4c.
 OPA_TABLE = "apps/opa/configmap.yaml"
 EDGE = "infrastructure/edge"

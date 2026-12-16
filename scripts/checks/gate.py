@@ -15,7 +15,6 @@ from lintrepo import Snapshot
 import gatemodel
 import publicsurface
 from ._common import (
-    CASDOOR_INIT_DATA,
     EDGE,
     OPA_TABLE,
     _find,
@@ -26,7 +25,6 @@ from ._common import (
 
 GATE_CHECKS = (
     "route_class",
-    "gate_bypass",
     "gate_policy",
     "retired_route_filters",
     "ext_auth_source",
@@ -57,12 +55,10 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     diagnostics = gatemodel.diagnose(
         resolved_gate,
         snap.apps,
-        snap.first_doc(snap.abs(CASDOOR_INIT_DATA)),
         route_rules,
         sp_doc,
         ctp_doc,
         paths=gatemodel.GatePaths(
-            init_data=CASDOOR_INIT_DATA,
             security_policy=sp_file,
             client_traffic_policy=ctp_file,
             opa_table=OPA_TABLE,

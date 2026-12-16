@@ -115,12 +115,6 @@ data:
         "agent-swarm.${cluster_domain}": {
           "class": "bypass"
         },
-        "authelia.${cluster_domain}": {
-          "class": "bypass"
-        },
-        "casdoor.${cluster_domain}": {
-          "class": "bypass"
-        },
         "download.${cluster_domain}": {
           "class": "gated"
         },

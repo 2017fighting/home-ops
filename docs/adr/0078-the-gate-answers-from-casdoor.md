@@ -1,6 +1,6 @@
 # The gate answers from Casdoor: init_data.json is the policy table, and Authelia retires
 
-Status: Proposed (2026-12-13). It answers the question [ADR-0069](0069-casdoor-holds-the-directory.md)
+Status: Proposed (2026-12-13). **Superseded by [ADR-0085](0085-envoy-answers-the-gate.md) (2026-12-16): the gate answers from Envoy's OIDC + OPA and Casdoor's Site table is retired with it.** It answers the question [ADR-0069](0069-casdoor-holds-the-directory.md)
 left open ("Not a replacement for Authelia … a spike is the precondition") and lands after
 [ADR-0077](0077-casdoor-issues-the-tokens.md) has moved every OIDC client, because a gate cutover
 with clients still on Authelia would leave one component holding both roles for no reason. It
