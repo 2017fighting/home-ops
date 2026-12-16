@@ -41,7 +41,7 @@
 # window before marking the container ready; both have been widened since for the cold-start
 # work below (the probe to 900 × 10s = 150m, the timeout to 170m — see each).
 #
-# cold start on a COLD NAS: initContainer `prewarm` (#742).
+# cold start on a COLD NAS: initContainer `prewarm` (#742, #749).
 # The block move above removed the per-file NFS GETATTR storm, and it did not remove the cold
 # start: on 2026-12-14 the NAS rebooted at 21:31-21:36 (its own guest, four minutes before this
 # pod's qbt started) and the session load still spent **51 minutes** reading /config — 3.28 GiB
@@ -55,12 +55,22 @@
 # 02:08:50-02:10:22Z, warm NAS) the prewarm read 10,634 files / 2,093 MiB in 88.8 s — the 1.19 GiB
 # database warm after ~35 s, the other ~55 s in the 8,600 small `BT_backup` files — and the
 # session load that followed was **3 min 25 s** while STILL reading 3.39 GiB in 196,703
-# operations. So the cold-NAS prediction is that 3m25s plus the prewarm's own cold read, and 92 s
-# is the standing price of a rollout. Narrowing the tree was the next lever and it is now taken:
-# `BT_backup` (0.84 GiB, 8,600 small files of legacy resume data the SQLite session store does not
-# need) was DELETED on 2026-12-15 — the evidence is in qbittorrent-config-pvc.yaml — so the `done:`
-# line from the next rollout is the measurement of the smaller tree and should read ~1.3 GiB in
-# ~34 files. Nothing else about the prewarm changed.
+# operations. Narrowing the tree was the next lever and it is now taken: `BT_backup` (0.84 GiB,
+# 8,600 small files of legacy resume data the SQLite session store does not need) was DELETED on
+# 2026-12-15 — the evidence is in qbittorrent-config-pvc.yaml — so the tree is 34 files / 1252 MiB
+# and the price of a rollout is **5.5 s** at 228 MiB/s. That 5.5 s is NOT the 92 s minus BT_backup:
+# the first rollout read 67 % more bytes (BT_backup included) against a cooler ARC, so the two are
+# two different measurements and the delta is not one lever.
+# MEASURED, 2026-12-16: the whole cluster rebooted (all three nodes 02:08:50-02:08:58 CST) and the
+# cold start was **6 min 45 s**, not 51 minutes (#746) — `check` 02:10:26 → `prewarm` 34 files /
+# 1252 MiB in 5.5 s (02:10:27-32) → `app` 02:10:35 → WebUI answering 02:15:09 (**session load
+# 4m34s**, 11x the 12-14 boot) → `announce_port=38698 in effect` + `reannounce hashes=all`
+# 02:15:35 → pod Ready ~02:16:00 (kube-state-metrics, 1-min resolution). The NAS itself did NOT
+# reboot that night, so this is the warm-NAS half of the prediction above; a boot where the NAS
+# goes too still owes its cold read, which `prewarm` now pays first and logs.
+# Do NOT read a cold start off `kubectl get pods`: `descheduler` evicted this pod at 03:00:02 the
+# same night (#794), so AGE said "03:00 → Ready 03:01" while the real recovery was 02:15. The two
+# greppable clocks are `prewarm ... done:` and `announce_port=... in effect`.
 # The 12-13 boot's 101 min 40 s is NOT this: it had zero I/O and zero CPU for 65 minutes and
 # remains unattributed (#742).
 apiVersion: helm.toolkit.fluxcd.io/v2
