@@ -4,7 +4,7 @@
 # Formatter rationale: ADR-0007.
 [tools]
 actionlint = "1.7.12"
-betterleaks = "1.10.1" # secret scanner (lefthook pre-commit `secrets`); gitleaks is feature-complete, its authors moved here
+betterleaks = "2.0.2" # secret scanner (lefthook pre-commit `secrets`); gitleaks is feature-complete, its authors moved here
 cocogitto = "7.0.0"    # `cog verify` (lefthook commit-msg); one Rust binary, no node startup per commit
 jq = "1.8.2"           # used by scripts/lookups.py's pve filter (via scripts/query.sh)
 kubeconform = "0.8.0"
