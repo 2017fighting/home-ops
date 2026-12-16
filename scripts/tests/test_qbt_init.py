@@ -1,4 +1,4 @@
-"""Contract tests for `init_conf.py` extracted from `apps/qbittorrent-private/configmap.yaml`.
+"""Contract tests for `init_conf.py` extracted from `apps/qbittorrent/configmap.yaml`.
 
 `init_conf.py` runs in the `check` initContainer before `qbittorrent-nox` boots: fixing
 `Session\\Port=6881`, KEEPING `Session\\AnnouncePort` (the applied public port, #742 — deleting
@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE.parent))
 import embeddedpy  # noqa: E402
 
 # The location, not the parse: one extraction for the suites and the ruff gate (#477).
-CONFIGMAP = "apps/qbittorrent-private/configmap.yaml"
+CONFIGMAP = "apps/qbittorrent/configmap.yaml"
 INIT_CONF_PY = embeddedpy.source(CONFIGMAP, "init_conf.py")
 
 

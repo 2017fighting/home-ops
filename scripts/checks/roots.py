@@ -434,9 +434,9 @@ def namespaces(snap: Snapshot) -> list[Finding]:
 #
 # The naming rule, verified against the LIVE cluster rather than inferred from
 # docs or the chart source:
-#   ONE service  => `<releaseName>`            (qbittorrent-private's is
-#                                               `qbittorrent`, its releaseName,
-#                                               NOT its directory)
+#   ONE service  => `<releaseName>`            (qbittorrent's is `qbittorrent`,
+#                                               the releaseName field — never a
+#                                               name derived from the directory)
 #   TWO or more  => `<releaseName>-<key>`      (immich-main + immich-machine-learning,
 #                                               syncthing-main + syncthing-p2p,
 #                                               authelia-... + vaultwarden-...)

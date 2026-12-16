@@ -19,7 +19,7 @@
 # deliberately plain: no CEL, no defaults beyond `protocol`.)
 #
 # WHERE THE CRs GO — and this is a structural rule, not a preference. One `Punch`
-# per app, in the app's OWN namespace (apps/qbittorrent-private/punch.yaml,
+# per app, in the app's OWN namespace (apps/qbittorrent/punch.yaml,
 # apps/hath/punch.yaml). A CRD and a custom resource must NEVER share a build
 # root: kustomize-controller server-side-dry-runs every object of a Kustomization
 # before applying any of them, so a `Punch` sitting beside this CRD fails the

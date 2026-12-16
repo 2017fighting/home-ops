@@ -60,7 +60,7 @@
 #
 # THE LABEL SELECTOR IS CLUSTER-WIDE on purpose — no namespaceSelector. Every
 # pod that says `home-ops.internal/egress: direct` today is doing so
-# deliberately (egress-canary, lancache, hath, qbittorrent-private), and a
+# deliberately (egress-canary, lancache, hath, qbittorrent), and a
 # namespace list would have to be edited on every new participant, which is the
 # enumeration this design exists to delete. If an app ever needs the label off a
 # shared namespace, the answer is an app-template value, not a policy file.

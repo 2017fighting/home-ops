@@ -1,7 +1,7 @@
 """The Python this repo ships INSIDE YAML — for `ruff`, and for the suites that exercise it.
 
 WHY THIS EXISTS (#477). Programs live in `data:` keys of ConfigMaps —
-`apps/qbittorrent-private/configmap.yaml` (`init_conf.py`, `announce.py`),
+`apps/qbittorrent/configmap.yaml` (`init_conf.py`, `announce.py`),
 `apps/egress-canary/configmap.yaml` (`canary.py`) and
 `infrastructure/database/cnpg-reaper/configmap.yaml` (`reaper.py`) — hundreds of lines of Python
 no linter ever read: the pre-commit hook lints STAGED `*.py`, and these are YAML keys, so a typo

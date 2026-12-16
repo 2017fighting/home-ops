@@ -19,7 +19,7 @@ apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
   name: gate-oidc
-  namespace: qbittorrent-private
+  namespace: qbittorrent
 spec:
   targetRefs:
     - group: gateway.networking.k8s.io

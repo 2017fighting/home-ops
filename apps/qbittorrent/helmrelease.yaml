@@ -84,7 +84,7 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: qbittorrent
-  namespace: qbittorrent-private
+  namespace: qbittorrent
 spec:
   releaseName: qbittorrent
   interval: 30m
@@ -93,7 +93,7 @@ spec:
   # start took 101 min 40 s, i.e. past it. 170m covers 150m plus the prewarm initContainer
   # (a warm NAS: ~10 s; a cold one: minutes) with the same margin the old pair had.
   timeout: 170m
-  targetNamespace: qbittorrent-private
+  targetNamespace: qbittorrent
   chartRef:
     kind: OCIRepository
     name: app-template
@@ -323,7 +323,7 @@ spec:
             app:
               - path: /config
       # The punch (ADR-0044, #355): `<name>-punch`, written by punch-controller beside
-      # the Punch CR in apps/qbittorrent-private/punch.yaml, natmap's schema
+      # the Punch CR in apps/qbittorrent/punch.yaml, natmap's schema
       # {ip, port, inner_port, protocol} at key `punch.json`.
       #
       # `type: custom` + `volumeSpec.configMap.optional: true` is the only spelling that

@@ -17,7 +17,7 @@ apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMPodScrape
 metadata:
   name: qbittorrent-punch
-  namespace: qbittorrent-private
+  namespace: qbittorrent
 spec:
   selector:
     matchLabels:

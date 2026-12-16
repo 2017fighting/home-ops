@@ -24,7 +24,7 @@ apiVersion: punch.internal/v1alpha1
 kind: Punch
 metadata:
   name: qbittorrent
-  namespace: qbittorrent-private
+  namespace: qbittorrent
 spec:
   target: "192.168.9.70:6881"
   protocol: TCP

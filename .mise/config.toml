@@ -401,7 +401,7 @@ uv run --quiet --locked scripts/server-dry-run.py "$dir"
 # The python half of the shellcheck gate (#477), and the answer to a hole this repo had since
 # ruff arrived: the pre-commit hook lints STAGED `*.py` and nothing else, so CI ran no python
 # lint at all, and the Python that ships INSIDE ConfigMaps
-# (`apps/qbittorrent-private/configmap.yaml`, `apps/egress-canary/configmap.yaml`,
+# (`apps/qbittorrent/configmap.yaml`, `apps/egress-canary/configmap.yaml`,
 # `infrastructure/database/cnpg-reaper/configmap.yaml`) was
 # invisible to every gate — a typo there could only be caught by the cluster. Same reasoning as
 # `validate:shellcheck` below: the same floor over EVERY file, so the gate does not depend on how
@@ -605,7 +605,7 @@ run = "uv run --quiet --locked scripts/tests/test_stage_list.py"
 
 [tasks."validate:test-announce"]
 # The announce sidecar's own contract (scripts/tests/test_announce.py, #355): extracts
-# `data["announce.py"]` from apps/qbittorrent-private/configmap.yaml and runs
+# `data["announce.py"]` from apps/qbittorrent/configmap.yaml and runs
 # `AnnounceSyncer` in-process over a fake WebUI + clock (three-step apply in order,
 # mid-run port change, qBittorrent restart re-apply, `port == 0` down document &
 # recovery, landing timeout, corrupt file, absent dir WARN) plus a real subprocess `/metrics`
@@ -646,7 +646,7 @@ run = "uv run --quiet --locked scripts/tests/test_qbt_init.py"
 
 [tasks."validate:test-qbt-warm"]
 # The pre-warm step's own contract (scripts/tests/test_qbt_warm.py, #742): extracts
-# `data["warm.py"]` from apps/qbittorrent-private/configmap.yaml and pins what the
+# `data["warm.py"]` from apps/qbittorrent/configmap.yaml and pins what the
 # initContainer's log is read for — which files are planned (largest first, `logs/` out), that
 # every read request is a whole page and consumes the whole file, that one unreadable file is a
 # WARN inside the summary and not the end of the warm-up, and that `main()` exits 0 on every

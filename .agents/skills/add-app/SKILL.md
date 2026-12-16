@@ -62,7 +62,7 @@ prune markers (`kustomize.toolkit.fluxcd.io/prune` for kustomize-controller,
 `fluxcd.controlplane.io/prune` for the operator's own GC) unconditionally, so no
 row can render an unprotected namespace.
 
-Privileged apps (privileged pods: hath, lancache, qbittorrent-private)
+Privileged apps (privileged pods: hath, lancache, qbittorrent)
 add `extraNsLabels` to their registry row instead — the template ranges them
 into the namespace labels alongside the markers:
 
@@ -352,7 +352,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | the shared media PV             | `storage`                                         |
 | session/auth at runtime (`sso`)      | `rauthy`                                          |
 | GPU                             | `gpu-operator`                                    |
-| another app's API               | that app (e.g. `jellyfin`, `qbittorrent-private`) |
+| another app's API               | that app (e.g. `jellyfin`, `qbittorrent`)         |
 
 `deps` has NO completeness check beyond the Database-CR pair — a missing edge/media/SSO/GPU/app dep reintroduces the apply race the old blocks encoded, and only the dangling-row half is caught (`pivot()` reports a dep that resolves to no row). Its SHAPE is checked, though: the two ResourceSets' rows form one DAG (lint check 4d, #332), so a dep on an app or infra row that already depends back on this one — directly or through any chain, including the infra pivot's rows — fails with the loop named as a path (`a → b → a`). (App removal runbook: delete the row, then `yes | flux delete kustomization <app> -n flux-system` (no TTY without the pipe; there is no `--yes`), then delete the app's PVCs by their LIVE names (`kubectl -n <app> get pvc` — a claim name need not match the persistence key; glance's key was `assets`, the claim was `glance`) plus the retained PVs behind them, then `kubectl delete ns <app>` — both rendered objects carry the prune-disabled markers, so neither is auto-GC'd. The namespace surviving is exactly why removal needs its own step: skipping it leaves a namespace nothing declares, which is invisible to lint. `mise run ns-audit` reports that class — see ADR-0016.)
 

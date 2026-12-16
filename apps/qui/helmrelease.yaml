@@ -2,9 +2,9 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # qui — fast multi-instance qBittorrent web UI (autobrr/qui; cross-seed search,
 # automations, backups). Talks to clients over their API — the managed
-# qBittorrent is qbittorrent-private (registered in qui's UI at
-# http://qbittorrent-private.qbittorrent-private.svc.cluster.local:8082). Media:
-# hardlink-substrate member (same NFS export as qbittorrent-private) — the
+# qBittorrent is qbittorrent (registered in qui's UI at
+# http://qbittorrent.qbittorrent.svc.cluster.local:8082). Media:
+# hardlink-substrate member (same NFS export as qbittorrent) — the
 # orphaned-project scan compares torrent entries against files on disk, which
 # only works when qui sees the identical /media tree. No storage dep needed for
 # that mount: the substrate pair is static (storageClassName "").
@@ -114,7 +114,7 @@ spec:
           - path: /config
       media:
         # hardlink-substrate pair (clusters/home/hardlink-substrate.yaml); mounted
-        # RWX at /media — same path as qbittorrent-private so torrents' recorded
+        # RWX at /media — same path as qbittorrent so torrents' recorded
         # save paths resolve for the orphaned-project scan.
         type: custom
         volumeSpec:

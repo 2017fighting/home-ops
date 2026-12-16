@@ -22,7 +22,7 @@
 #   .68  Service VIP  dns                 Cluster DNS itself
 #   .69  Service VIP  vector-aggregator   the Log Intake (ADR-0018): router syslog
 #                                         now, the Talos machines later; write-only
-#   .70  Service VIP  qbittorrent-private BT ingest — the privatenet's announce/inbound
+#   .70  Service VIP  qbittorrent         BT ingest — the privatenet's announce/inbound
 #                                         port; fixed 6881 since ADR-0025 (spec #206)
 #   .71  Service VIP  hath                H@H client port 44388; the natmap target that
 #                                         stops moving when the pod moves (ADR-0025)
@@ -78,15 +78,15 @@ metadata:
         consumers: []
       - address: 192.168.9.70
         kind: Service VIP
-        owner: qbittorrent-private
+        owner: qbittorrent
         note: BT ingest on a fixed 6881; the router's natmap target is this address, not a node (ADR-0025)
-        pinned_in: apps/qbittorrent-private/helmrelease.yaml
+        pinned_in: apps/qbittorrent/helmrelease.yaml
         # The punch's `target` names this address on its INNER side (ADR-0044): the
         # router DNATs bindPort -> 192.168.9.70:6881, which is why the punch is a
         # consumer of the VIP and not a second pin. `.71` carries the same line for
         # hath's punch.
         consumers:
-          - apps/qbittorrent-private/punch.yaml
+          - apps/qbittorrent/punch.yaml
       - address: 192.168.9.71
         kind: Service VIP
         owner: hath

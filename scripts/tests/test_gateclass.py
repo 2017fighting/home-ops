@@ -372,7 +372,7 @@ class RealFilesTest(unittest.TestCase):
             if (gateclass.row(row.get("edge")) is not None
                 and gateclass.row(row.get("edge")).ext_auth is gateclass.ExtAuth.NONE)
         }
-        self.assertEqual(sorted(gated), ["lanraragi", "neokikoeru", "qbittorrent-private", "syncthing"])
+        self.assertEqual(sorted(gated), ["lanraragi", "neokikoeru", "qbittorrent", "syncthing"])
         for name, groups in gated.items():
             self.assertEqual(groups, ["admins"], f"{name} admits {groups!r}")
 

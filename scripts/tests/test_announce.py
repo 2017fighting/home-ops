@@ -1,6 +1,6 @@
 """Contract tests for the qBittorrent announce sidecar extracted from its ConfigMap (#355).
 
-`announce.py` ships inside `apps/qbittorrent-private/configmap.yaml`, which is what the
+`announce.py` ships inside `apps/qbittorrent/configmap.yaml`, which is what the
 pod mounts at `/scripts/announce.py`. So this suite parses `configmap.yaml` and runs tests
 against `data["announce.py"]` itself:
   - `AnnounceCoreTest` executes the extracted module's `AnnounceSyncer` in-process over
@@ -37,7 +37,7 @@ FIRST_PORT, SECOND_PORT = 31001, 31002
 # WHERE the script lives, not how to get it out of the YAML: `scripts/embeddedpy.py` is the one
 # extraction (the same one `validate:ruff` lints through), so this suite cannot drift from the
 # gate over what "the script" is — it was one of three copies of the same four lines (#477).
-CONFIGMAP = "apps/qbittorrent-private/configmap.yaml"
+CONFIGMAP = "apps/qbittorrent/configmap.yaml"
 ANNOUNCE_PY = embeddedpy.source(CONFIGMAP, "announce.py")
 EXPECTED_METRICS = {
     "qbt_punch_file_present",

@@ -93,7 +93,7 @@ spec:
                   # swarm session. Re-measure both before widening or narrowing the list.
                   #
                   # This is also what answers #794, and INDIRECTLY: the two Punch
-                  # singletons (qbittorrent-private mounts `qbittorrent-config` on
+                  # singletons (qbittorrent mounts `qbittorrent-config` on
                   # snap30d, hath mounts `hath-cache` on scratch) are protected because
                   # ONE matching claim is enough — DefaultEvictor's `podStorageClasses`
                   # returns protected on the first class in the list. Nothing here says

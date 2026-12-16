@@ -246,7 +246,7 @@ spec:
         - name: infra-database-cluster # 补缺:pg-moviepilot 存在但行里漏了 DB 依赖
         - name: reflector
         - name: edge
-        - name: qbittorrent-private
+        - name: qbittorrent
         - name: jellyfin
         - name: cfsolve # the Solver (ADR-0050): PT-site sign-ins will solve Turnstile / cf_clearance through it
     - name: neokikoeru
@@ -300,13 +300,13 @@ spec:
       deps:
         - name: edge
         - name: infra-database # the shared Valkey every decision lives in
-    - name: qbittorrent-private
-      path: apps/qbittorrent-private
+    - name: qbittorrent
+      path: apps/qbittorrent
       edge: gated
       gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
-      # punch: apps/qbittorrent-private/punch.yaml is a `Punch` CR, so this Kustomization
+      # punch: apps/qbittorrent/punch.yaml is a `Punch` CR, so this Kustomization
       # must not apply before that CRD exists — kustomize-controller server-side dry-runs
       # EVERY object of a Kustomization before applying any of them, and one unknown kind
       # fails them all (the egress-gateway rule, quoted in ADR-0044's CRD header). The
@@ -322,7 +322,7 @@ spec:
       deps:
         - name: rauthy # OIDC issuer — discovery is fatal at startup (outline precedent, ADR-0077)
         - name: infra-database-cluster
-        - name: qbittorrent-private
+        - name: qbittorrent
         - name: reflector
         - name: edge
     - name: rauthy

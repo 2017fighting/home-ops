@@ -141,10 +141,6 @@ data:
         "agent-swarm.${cluster_domain}": {
           "class": "bypass"
         },
-        "download.${cluster_domain}": {
-          "class": "gated",
-          "groups": ["admins"]
-        },
         "flux-webhook.${cluster_domain}": {
           "class": "bypass"
         },
@@ -188,6 +184,10 @@ data:
         },
         "punch.${cluster_domain}": {
           "class": "bypass"
+        },
+        "qbittorrent.${cluster_domain}": {
+          "class": "gated",
+          "groups": ["admins"]
         },
         "qui.${cluster_domain}": {
           "class": "bypass"

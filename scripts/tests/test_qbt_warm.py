@@ -1,4 +1,4 @@
-"""Contract tests for `warm.py` extracted from `apps/qbittorrent-private/configmap.yaml` (#742).
+"""Contract tests for `warm.py` extracted from `apps/qbittorrent/configmap.yaml` (#742).
 
 `warm.py` runs in the `prewarm` initContainer before qBittorrent's session load: it reads /config
 end to end with O_DIRECT, so a NAS that has just rebooted answers that load out of a warm ARC
@@ -33,7 +33,7 @@ sys.path.insert(0, str(HERE.parent))
 import embeddedpy  # noqa: E402
 
 # The location, not the parse: one extraction for the suites and the ruff gate (#477).
-CONFIGMAP = "apps/qbittorrent-private/configmap.yaml"
+CONFIGMAP = "apps/qbittorrent/configmap.yaml"
 WARM_PY = embeddedpy.source(CONFIGMAP, "warm.py")
 PAGE = 4096
 
