@@ -15,7 +15,7 @@ Two probes, in this order. The first one is the one people skip.
 ```bash
 # by family — a dual-stack client is TWO clients, and they can land on different PoPs
 for fam in -4 -6; do
-  curl "$fam" -s --doh-url https://1.1.1.1/dns-query https://authelia.example.com/cdn-cgi/trace |
+  curl "$fam" -s --doh-url https://1.1.1.1/dns-query https://flux-webhook.example.com/cdn-cgi/trace |
     awk -F= '/^ip=|^colo=|^loc=/{printf "%s=%s ", $1, $2}'
   echo "   ← $fam"
 done
@@ -32,8 +32,9 @@ origin. Two traps decide *which* hostname you ask:
   SSH origin — it has no HTTP surface at all — and the HTTP names left are the ones whose rules
   exist to let a browserless client through (`flux-webhook` is the one that answers a plain
   request today; `ntfy`'s rule went with it, ADR-0074). Use a name from a tailnet-less vantage,
-  or accept that the trace comes back from the edge itself: after ADR-0051 there is no
-  `authelia.<zone>` to borrow (it is DNS-only from outside).
+  or accept that the trace comes back from the edge itself: after ADR-0051 no DNS-only name
+  is left to borrow (`authelia.<zone>` was the last one, and it does not exist at all since
+  Casdoor/Authelia were retired on 2026-12-16).
 - **A LAN resolver answers this zone, and that is not the edge you meant.** The cluster's own
   CoreDNS serves `*.example.com` from the routes, so `immich.<zone>` or `flux-webhook.<zone>`
   resolves to the **Edge VIP** (`192.168.9.64`) at a machine on the LAN: a plain `curl`/`openssl`

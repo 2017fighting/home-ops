@@ -457,6 +457,28 @@ ADR-0069/0077/0078 加 "superseded" 状态行。
 **回滚**：`git revert` 该 PR 即恢复 apps/DB 声明；因为上面的手工删除不可逆，回滚后要重建
 Casdoor/Authelia 的数据库与 secret（两边的 SOPS 值在 git 历史里）。
 
+**实测（2026-12-16，合并 `a3f21e91` 之后）**：
+
+```bash
+flux delete kustomization casdoor  -n flux-system --silent   # 数秒；finalizer 按 inventory prune 干净
+flux delete kustomization authelia -n flux-system --silent
+kubectl delete ns casdoor authelia                            # Namespace 是模板对象，prune: disabled
+# cnpg Database CR 随 infra-database-cluster 的 reconcile 自动消失；pg 里的库/角色不会
+kubectl -n database exec pg-1 -- psql -U postgres -c \
+  'DROP DATABASE IF EXISTS casdoor WITH (FORCE); DROP DATABASE IF EXISTS authelia WITH (FORCE);
+   DROP ROLE IF EXISTS casdoor; DROP ROLE IF EXISTS authelia;'
+```
+
+| 项 | 结果 |
+| --- | --- |
+| Kustomizations `casdoor` / `authelia` | 合并后先变成 `path not found`（行删了，KS 不自动退）→ 手工 `flux delete` 后 inventory 全清 |
+| Namespace | 两个都带 `prune: disabled`，Flux 不删 → 手工 `kubectl delete ns` |
+| cnpg `Database` CR | 随 `infra-database-cluster` 的 reconcile 自动删（Terminating 数秒） |
+| pg 里的库/角色 | **finalizer 只删了 CR，没有都 DROP**：`casdoor` 库与两个 role 都还在（可连会话挡住了），`authelia` 库已删 → 手工 `DROP DATABASE … WITH (FORCE)` + `DROP ROLE`，之后 `pg_database`/`pg_roles` 均无残留 |
+| 其它残留 | 无 PVC/PV、无 Certificate、无 HelmRelease/Secret |
+| OPA `hosts.json` | 24 → 22 行（`authelia.`/`casdoor.` 去掉） |
+| 门 | 4 个 gated → 302 `https://idm.<zone>/auth/v1/oidc/authorize?client_id=edge&code_challenge=…`；`whoami`/`immich` 200；`idm` 301 |
+
 ## 11. 能力边界（写下来免得下次重踩）
 
 1. **Rauthy 的 LDAP 只读**：Simple bind / search / unbind / RootDSE / WhoAmI；其余 `unwillingToPerform`。

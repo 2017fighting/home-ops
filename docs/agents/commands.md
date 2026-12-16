@@ -349,25 +349,31 @@ Both checks are needed: the ping's `204` only says GitHub queued the delivery, a
 — check the URL *and* the secret, they are one token and go stale together. Pushes during the
 window are not lost: the GitRepository polls every 5 minutes, the webhook only makes it immediate.
 
-### The authelia OIDC signing key
+### Rauthy's OIDC signing keys
 
-`apps/authelia/authelia-oidc-jwks.sops.yaml` holds `oidc.pem`, mounted as `fileContent` by
-`apps/authelia/helmrelease.yaml`. A new key invalidates every already-issued token; clients re-fetch
-the JWKS themselves, so the visible cost is one re-login per user. Verify the served modulus
-equals the new key's rather than assuming the rollout did it:
+Rauthy mints its own signing keys — there is **no PEM in git**: the key pairs live in `pg`'s
+`jwks` table, encrypted with the `ENC_KEY` from `apps/rauthy/secret.sops.yaml`. The issuer's public
+half is `https://idm.<zone>/auth/v1/oidc/certs`, and every client is pinned to RS256
+(`access_token_alg`/`id_token_alg`), so a rotation has to mint an RS256 key. A rotation signs new
+tokens with a new `kid`; clients re-fetch the JWKS themselves, so the visible cost is one re-login
+per user still holding a token the old key signed. Verify the served set rather than assuming the
+call worked:
 
 ```bash
-(umask 077; openssl genrsa -out /tmp/oidc.pem 4096)
-sops edit apps/authelia/authelia-oidc-jwks.sops.yaml      # replace the whole PEM body
-oxfmt --write apps/authelia/authelia-oidc-jwks.sops.yaml
-kubectl -n authelia rollout status deploy/authelia
+# the API key's two halves are in the same Secret; the header is `API-Key <name>$<secret>`
+sops -d apps/rauthy/secret.sops.yaml | grep -E 'bootstrap-api-key'     # name is in the JSON's "name"
 
-# The JWKS lives at /jwks.json on the authelia host — NOT at the usual
-# /.well-known/jwks.json. The kid is derived from the key, so a new key is a new
-# kid, and n is the modulus: 683 base64url chars = 4096 bits.
-curl -s https://authelia.example.com/jwks.json | jq -r '.keys[] | "kid=\(.kid) n_chars=\(.n|length) e=\(.e)"'
-# kid=ed74e6-rs256 n_chars=683 e=AQAB        (the 2026-12-05 rotation)
+curl -s -X POST -H "Authorization: API-Key provision$<secret>" \
+  "https://idm.${cluster_domain:-<zone>}/auth/v1/oidc/rotate_jwk"
+
+# kid is new, alg is RS256, n is the modulus (683 base64url chars = 4096 bits, 342 = 2048)
+curl -s "https://idm.<zone>/auth/v1/oidc/certs" | jq -r '.keys[] | "kid=\(.kid) alg=\(.alg) n_chars=\(.n|length)"'
 ```
+
+A client that requests an algorithm other than RS256 fails silently at the gate (OPA's
+`policy.rego` accepts only `RS256` and looks the `kid` up in the JWKS), which is why the clients
+are forced rather than left on Rauthy's EdDSA default.
+
 
 ### Two facts that cost time to learn
 
