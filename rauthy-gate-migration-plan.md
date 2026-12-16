@@ -311,6 +311,32 @@ JSON-patch 加的，commit 后由 Flux 的 `cluster-pg.yaml` 接回；② live �
 Dec 15 的初始版本加手工 patch，commit 后以 git 为准（差一个 `rauthy-tls` 的临时 wildcard 副本，
 已被 LE 证书覆盖）。
 
+### 6.4 OIDC client 的 live 设置（2026-12-16 登录排查后补）
+
+Client 的 PKCE 与 grant 是 Rauthy 数据库里的 live 设置，**不在 git 里**——但没有它，重建后登录会以两条
+很难读的报错失败。Rauthy 的 `challenge` 字段没有"可选"态：非空 = 必须带 `code_challenge`（且只接受列表
+里的方法），空 = 不允许 PKCE。所以每个 client 必须按 app 的实际能力二选一：
+
+| client | `challenges` | 依据 |
+| --- | --- | --- |
+| `edge`（Envoy oauth2 filter） | `S256` | 过滤器发 PKCE（实测 302 带 `code_challenge`）|
+| `grafana` | `S256` | `use_pkce: true` |
+| `outline` | `S256` | 实测 `/auth/oidc` 的 302 带 PKCE |
+| `immich` | `S256` | `POST /api/oauth/authorize` 返回 `codeVerifier` |
+| `qui` | `S256` | 读 discovery 的 `code_challenge_methods_supported` 后自动开 |
+| `headlamp` | **无** | 后端 Go `x/oauth2` 不发 PKCE（实测 302 无 `code_challenge`）|
+| `moviepilot` | **无** | OidcAuth 插件不发 |
+| `openlist` | **无** | AList SSO 不发 |
+| `jellyfin` | 无 | `password` flow，不走 authorize |
+
+`flows_enabled`：7 个应用 client 都是 `["authorization_code", "refresh_token"]`（Rauthy 的 refresh grant
+会在 `validate_flow` 里查这一项——只有 `authorization_code` 时刷新报 `'refresh_token' flow is not allowed`）；
+`edge` 保持 `authorization_code`（过滤器不刷新）；`jellyfin` 只有 `password`。
+
+**Jellyfin 的 `uid` 来自 PAM username，不是 `preferred_username`**：`directory::load` 的 uid 表是 `PamUser`
+（`POST /pam/users {username, email}`）。删号/换邮箱后必须重建 PAM 用户，否则 LDAP 服务端 bind 照常成功、搜索
+却返回 0 条（`Found no users matching <name>`），而 OIDC 一侧完全正常——`hello@` 换成新账号时就是这样踩的。
+
 ## 7. 阶段 3：OPA 上集群 + 边缘的两个改动（门还没切）
 
 - `apps/opa/helmrelease.yaml`：`openpolicyagent/opa:<pin>-envoy`；`plugins.envoy_ext_authz_grpc.addr=:9191`、
