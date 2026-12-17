@@ -96,9 +96,11 @@ data:
     disable_ip_brute_force_protection = true
 
     [mfa]
-    # The admin UI keeps requiring a second factor (ADR-0084 D4). Users' own MFA stays optional —
-    # there is no "force everyone" switch, which is exactly the shape this migration wants.
-    admin_force_mfa = true
+    # No directory-wide second factor (ADR-0084 D4, amended 2026-12-17): MFA is opt-in per user,
+    # and the admin UI is not forced behind one. The only forced-MFA surface is the `edge` client
+    # (`force_mfa = true`, Rauthy DB state — D9), whose four hosts are the admins-only `gated` rows
+    # in apps/opa/configmap.yaml.
+    admin_force_mfa = false
 
     [user_registration]
     # Self-service signup (ADR-0084 D5). The activation mail is the verification; a new account
@@ -113,6 +115,5 @@ data:
     rp_origin = "https://idm.${cluster_domain}:443"
 
     [bootstrap]
-    # The first-start admin. Its password is in rauthy-secrets.sops.yaml; the account still has
-    # to register a passkey/OTP before the admin UI lets it in (admin_force_mfa).
+    # The first-start admin. Its password is in rauthy-secrets.sops.yaml.
     admin_email = "hello@${cluster_domain}"

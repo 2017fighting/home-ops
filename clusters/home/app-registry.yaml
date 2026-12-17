@@ -329,8 +329,9 @@ spec:
       path: apps/rauthy
       # `sso`: the directory and OIDC provider itself (ADR-0084), so the gate cannot sit in front
       # of it — a gate that asks Rauthy to authenticate the request Rauthy is meant to answer is a
-      # loop. Its own login is the boundary, and `admin_force_mfa` keeps the admin UI behind a
-      # second factor. Not `public:` (ADR-0051): the signup page is a tailnet surface.
+      # loop. Its own login is the boundary; `admin_force_mfa` is false (ADR-0084 D4 amendment,
+      # 2026-12-17) — MFA is forced only on the `edge` client (the four `gated` rows below).
+      # Not `public:` (ADR-0051): the signup page is a tailnet surface.
       edge: sso
       deps:
         - name: infra-database-cluster

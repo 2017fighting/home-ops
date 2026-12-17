@@ -380,6 +380,27 @@ A client that requests an algorithm other than RS256 fails silently at the gate 
 `policy.rego` accepts only `RS256` and looks the `kid` up in the JWKS), which is why the clients
 are forced rather than left on Rauthy's EdDSA default.
 
+### Rauthy client flags (`force_mfa`) are DB state
+
+Clients are rows in Rauthy's database (ADR-0084 D9), not manifests: `apps/rauthy/configmap.yaml`
+only sets the directory-wide `admin_force_mfa = false`. The per-client `force_mfa` lives on the
+client row — `edge` is `true` (its four hosts are the admins-only `gated` rows in
+`apps/opa/configmap.yaml`), every other client including `rauthy` is `false`. Read or flip one
+with the bootstrap API key:
+
+```bash
+curl -s -H "Authorization: API-Key provision$<secret>" \
+  "https://idm.${cluster_domain:-<zone>}/auth/v1/clients/edge" \
+  | jq '{id, force_mfa}'
+
+# PUT the whole client back with force_mfa toggled (UpdateClientRequest; drop `id`):
+curl -s -X PUT -H "Authorization: API-Key provision$<secret>" \
+  -H 'Content-Type: application/json' \
+  -d "$(curl -s -H "Authorization: API-Key provision$<secret>" \
+    "https://idm.<zone>/auth/v1/clients/edge" | jq 'del(.id) | .force_mfa = true')" \
+  "https://idm.<zone>/auth/v1/clients/edge" | jq '{id, force_mfa}'
+```
+
 
 ### Two facts that cost time to learn
 

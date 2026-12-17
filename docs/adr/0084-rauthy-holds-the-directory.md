@@ -78,13 +78,16 @@ user without one is not in the directory and cannot bind. That is the one per-pe
 beyond group membership — and it is also the mapping key the Jellyfin plugin matches on, so it is
 created once and never renamed.
 
-### D4 — MFA is opt-in per user; the admin UI forces it
+### D4 — MFA is opt-in per user; only the admins-only names force it
 
-A user turns on passkeys/OTP in their own dashboard, or does not. `[mfa] admin_force_mfa = true`
-(the default) keeps the admin UI behind MFA — the operator's own account registers a passkey or OTP
-before it can administer anything. Because LDAP bind never does MFA (D2), an account with MFA
-keeps signing into Jellyfin with its password: the exclusivity that forced this migration is gone
-by construction, not by a workaround.
+A user turns on passkeys/OTP in their own dashboard, or does not. **Amended 2026-12-17:** the
+original text had `[mfa] admin_force_mfa = true` (the default) keeping the admin UI behind MFA;
+that is now `false`, and the `rauthy` client's own `force_mfa` row is off too (Rauthy ignores that
+flag on the admin client anyway). The only forced-MFA surface is the `edge` client
+(`force_mfa = true`, Rauthy DB state per D9), whose four hosts — lanraragi, neokikoeru, qbittorrent
+and syncthing — are the admins-only `gated` rows in `apps/opa/configmap.yaml`. Because LDAP bind
+never does MFA (D2), an account with MFA keeps signing into Jellyfin with its password: the
+exclusivity that forced this migration is gone by construction, not by a workaround.
 
 ### D5 — Self-registration is on, and a group is the only admission
 
