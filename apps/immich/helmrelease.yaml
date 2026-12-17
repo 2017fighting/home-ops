@@ -123,7 +123,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-machine-learning
-              tag: release-cuda@sha256:0a8aeaeb6771da78c4f54bc00b429b113267db50aa121aa6e30f78ef86a31e33 # pin digest (same reason as server): a stale `release-cuda` (cad0c6c3) once came from a different release than the server's. Renovate opens these two as separate PRs and never pairs them — check both digests' revision label match before merging either.
+              tag: release-cuda@sha256:e4b1e10e9b93e00f54f352d993af68902eae5284577736e64e72606e2c749165 # pin digest (same reason as server): a stale `release-cuda` (cad0c6c3) once came from a different release than the server's. Renovate opens these two as separate PRs and never pairs them — check both digests' revision label match before merging either.
               pullPolicy: IfNotPresent
             env:
               # Pin every ML cache to the /cache PVC (official chart values.yaml).
