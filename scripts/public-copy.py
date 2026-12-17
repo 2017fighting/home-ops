@@ -29,9 +29,16 @@ PRECAUTIONS, each learned by getting it wrong (2026-12-15):
 
 Exit: 0 clean / 1 a finding / 2 the tool could not look (no such repo, no history).
 
-Usage: uv run scripts/public-copy.py --rules-out /tmp/public-replace.txt
+Usage: uv run scripts/public-copy.py --archive /root/clone/home-ops --repo /root/clone/home-ops \
+           --rules-out /tmp/public-replace.txt
        uv run scripts/public-copy.py --verify /tmp/rebuild --archive /root/clone/home-ops
-       uv run scripts/public-copy.py --copy-readme /tmp/rebuild
+       uv run scripts/public-copy.py --copy-readme /tmp/rebuild   # then COMMIT README.md
+
+Run it from the archive's clone: `--archive` and `--repo` default to the checkout the script runs
+from, so from the public copy the rule file is derived from already-scrubbed history (its
+`noreply@example.com` becomes a "credential" rule and redacts the copy's tip). `--copy-readme`
+edits the working tree only: commit it or the push carries the archive's README (and `--verify`
+skips README, so that one goes unnoticed).
 """
 
 from __future__ import annotations
@@ -86,6 +93,19 @@ def _git(repo: pathlib.Path, *args: str, check: bool = True) -> str:
 
 def _revs(repo: pathlib.Path) -> list[str]:
     return _git(repo, "rev-list", "--all").split()
+
+
+def is_copy(repo: pathlib.Path) -> bool:
+    """Whether `repo` is the public copy rather than the archive.
+
+    The README heading is the normal tell; the origin URL catches a copy whose README is still the
+    archive's (the first rebuild pushed before `--copy-readme` was committed).
+    """
+    readme = repo / "README.md"
+    if readme.exists() and COPY_README_HEADING in readme.read_text(encoding="utf-8"):
+        return True
+    origin = _git(repo, "remote", "get-url", "origin", check=False).strip()
+    return origin.rstrip("/").removesuffix(".git").endswith("home-ops-public")
 
 
 def historical_secrets(repo: pathlib.Path) -> list[str]:
@@ -241,12 +261,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         zone = args.zone or zone_of(archive)
         if args.rules_out:
-            return write_rules(
-                pathlib.Path(args.repo).resolve() if args.repo else here,
-                pathlib.Path(args.rules_out),
-                zone,
-            )
+            rules_repo = pathlib.Path(args.repo).resolve() if args.repo else here
+            if is_copy(archive) or is_copy(rules_repo):
+                raise CopyError(
+                    "the rules must come from the archive's clone, but this is the public copy "
+                    "(README says so, or origin is home-ops-public) — pass --archive and --repo"
+                )
+            return write_rules(rules_repo, pathlib.Path(args.rules_out), zone)
         if args.verify:
+            if args.archive and is_copy(archive):
+                raise CopyError(
+                    "--archive must be the archive's clone, but it is the public copy "
+                    "(README says so, or origin is home-ops-public)"
+                )
             return verify(pathlib.Path(args.verify).resolve(), archive if args.archive else None, zone)
         return copy_readme(pathlib.Path(args.copy_readme).resolve())
     except CopyError as err:

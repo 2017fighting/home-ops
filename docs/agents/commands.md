@@ -507,8 +507,14 @@ git -C ~/clone/home-ops bundle create /root/backups/home-ops-$(date +%Y%m%d-%H%M
 git -C ~/clone/home-ops rev-parse origin/main
 
 # 1. the rule file: the domain + every credential the history carries (counts only, never values).
-#    NEVER commit it — it is the plaintext of what the copy must not contain.
-uv run scripts/public-copy.py --rules-out /tmp/public-replace.txt
+#    `--archive`/`--repo` default to the checkout this script runs from, so pass the archive's
+#    clone explicitly: run from the public copy, the rules come from already-scrubbed history —
+#    `noreply@example.com` becomes a credential rule and redacts the tip (`--verify` then fails).
+#    The script now refuses that (exit 2).
+#    NEVER commit the rule file — it is the plaintext of what the copy must not contain.
+cd ~/clone/home-ops
+uv run scripts/public-copy.py --archive ~/clone/home-ops --repo ~/clone/home-ops \
+                              --rules-out /tmp/public-replace.txt
 
 # 2. rebuild. BOTH flags: one for blobs, one for messages.
 git clone --single-branch --branch main git@github.com:2017fighting/home-ops.git /tmp/rebuild
@@ -516,8 +522,12 @@ cd /tmp/rebuild
 uvx git-filter-repo --replace-text /tmp/public-replace.txt \
                     --replace-message /tmp/public-replace.txt --force
 
-# 3. the copy's README says "this is one", the archive's says "there is one".
-cd - && uv run scripts/public-copy.py --copy-readme /tmp/rebuild
+# 3. the copy's README says "this is one", the archive's says "there is one". COMMIT it: the
+#    script edits the worktree only, and an uncommitted README never reaches the push (--verify
+#    skips README, so the omission is silent).
+cd ~/clone/home-ops && uv run scripts/public-copy.py --copy-readme /tmp/rebuild
+git -C /tmp/rebuild add README.md
+git -C /tmp/rebuild commit -m "docs(readme): this checkout is the public copy"
 
 # 4. verify BEFORE pushing. A finding is stderr + exit 1; "could not look" is exit 2.
 uv run scripts/public-copy.py --verify /tmp/rebuild --archive ~/clone/home-ops
