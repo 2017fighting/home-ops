@@ -214,6 +214,40 @@ runbook).
 VoidAuth only so the issuer swap (PR2) can land before the gate swap (PR3) without a window in
 which the gated names can neither log in nor be verified; PR3 deletes it with OPA.
 
+### Amendment (2026-12-18) — VoidAuth's ProxyAuth has no bypass, so the gate is per gated route
+
+D3 shipped a Gateway-scoped `SecurityPolicy` (`edge-ext-auth`) with `extAuth.http` → VoidAuth,
+on the reading that every route is asked and the table decides. It is not what VoidAuth does:
+`proxyAuth.ts` answers **forbidden?reason=proxyauth_domain_no_match** for a hostname with no
+ProxyAuth Domain row and **redirects to login** for a row, signed in or not — there is no row
+type that lets a request through without a session. Measured on the live edge the day D3
+landed: **19 of 23 hostnames answered 302 to /forbidden** — every `sso`, `native` and
+`machine` name, including the ones whose clients cannot answer a browser at all (a TV's
+Jellyfin, Bitwarden's phone apps, a GitHub webhook).
+
+So the gate is **opt-in per gated row again** — the inverse of ADR-0020's inversion, and the
+shape `gate-oidc` had under ADR-0085 minus the oidc block:
+
+- `infrastructure/edge/securitypolicy.yaml` (the Gateway-scoped policy) is **deleted**; a
+  Gateway-scoped `extAuth` is now a lint finding.
+- Each of the four `gated` rows carries its own `apps/<app>/securitypolicy.yaml`
+  (`gate-ext-auth`, `extAuth.http` → `voidauth/voidauth:3000` `/api/authz/forward-auth`,
+  fail-closed, Trusted Header SSO). No other app carries an `extAuth` block; the ReferenceGrant
+  in `apps/voidauth` lists the four app namespaces.
+- The EnvoyPatchPolicy carries **four** patches, one per ext_authz filter at
+  `http_filters/{0..3}` (name order: lanraragi, neokikoeru, qbittorrent, syncthing), same
+  value. Check 4c asserts the count (exactly the gated rows carry `extAuth`) and the four
+  indices — a fifth policy or an app renamed into the middle shifts them and the gate goes
+  dark with nothing red.
+- The Gate Class vocabulary is unchanged: `gated` is the row that carries the policy; `sso`,
+  `native` and `machine` carry none.
+
+Two things recorded because the code cannot: the proxy_auth table is the gate's only record of
+which names are asked (a `synthhing.<zone>/*` typo made syncthing answer forbidden with
+nothing red — the runbook's list-all query is how it was found), and a user account with
+`mfaRequired` set cannot log in by password alone, which also stops a password-only admin API
+session (the bootstrap script) from calling `/api/admin/*`.
+
 ## Consequences
 
 - Two components and one CronJob fewer on the identity path: no OPA, no `edge` client, no

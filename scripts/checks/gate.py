@@ -38,18 +38,18 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     resolved_gate = hostclasses_of(snap)
     sp_file = f"{EDGE}/securitypolicy.yaml"
     ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
-    sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
     ctp_doc = snap.first_doc(snap.abs(ctp_file)) if snap.exists(ctp_file) else None
     ep_file = f"{EDGE}/envoyproxy.yaml"
     epp_file = ENVOY_PATCH_POLICY
     ep_doc = snap.first_doc(snap.abs(ep_file)) if snap.exists(ep_file) else None
     epp_doc = snap.first_doc(snap.abs(epp_file)) if snap.exists(epp_file) else None
-    # Every tracked SecurityPolicy with an extAuth block: the EnvoyPatchPolicy writes to the
-    # edge's filter at index 0, which holds only while exactly one such policy exists (ADR-0091 D4).
+    # The GATEWAY-level policy is asserted ABSENT with extAuth (ADR-0091 D3 amended): the gate
+    # is each gated row's own apps/<app>/securitypolicy.yaml, collected below.
+    gateway_sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
     security_policy_docs: dict[str, object] = {}
     for rel in sorted(snap.tracked):
         parts = rel.split("/")
-        if len(parts) == 3 and parts[2] == "securitypolicy.yaml":
+        if len(parts) == 3 and parts[0] == "apps" and parts[2] == "securitypolicy.yaml":
             doc = snap.first_doc(snap.abs(rel))
             if doc is not None:
                 security_policy_docs[rel] = doc
@@ -61,7 +61,6 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
         resolved_gate,
         snap.apps,
         route_rules,
-        sp_doc,
         ctp_doc,
         paths=gatemodel.GatePaths(
             security_policy=sp_file,
@@ -70,9 +69,10 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
             envoy_proxy=ep_file,
             envoy_gateway_chart=ENVOY_GATEWAY_CHART,
         ),
+        security_policy_docs=security_policy_docs,
+        gateway_security_policy_doc=gateway_sp_doc,
         envoy_patch_policy_doc=epp_doc,
         envoy_proxy_doc=ep_doc,
-        security_policy_docs=security_policy_docs,
         envoy_gateway_chart_text=chart_text,
     )
     grouped: dict[str, list[Finding]] = {name: [] for name in GATE_CHECKS}

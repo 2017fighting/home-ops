@@ -414,60 +414,34 @@ curl -sk -b "$JAR" https://auth.<zone>/api/admin/proxyauths | jq -r '.[] | "\(.d
 (the `$JAR` is the bootstrap script's session — `ls $TMPDIR/voidauth-bootstrap-*.cookies`.)
 
 **Before any Envoy Gateway upgrade: the patch is positional.** `infrastructure/edge/envoypatchpolicy.yaml`
-writes to `http_filters/0`, which is the edge's ext_authz filter only while exactly one
-`SecurityPolicy` carries `extAuth` and `EnvoyProxy.spec.filterOrder` is absent (check 4c pins
-both). An upgrade that changes how Envoy Gateway orders or names filters would move it, and the
-gate goes dark with nothing red. Read the live chain first:
+carries one patch per ext_authz filter at `http_filters/{0..3}` — the four gated apps'
+`apps/<app>/securitypolicy.yaml`, sorted by name (lanraragi, neokikoeru, qbittorrent, syncthing).
+The gate is opt-in per gated route (ADR-0091 D3 amended: VoidAuth's ProxyAuth has no bypass),
+and check 4c pins the count and the indices. An upgrade that changes how Envoy Gateway orders or
+names filters would move them, and the gate goes dark with nothing red. Read the live chain first:
 
 ```bash
 POD=$(kubectl -n envoy-gateway-system get pod -l gateway.envoyproxy.io/owning-gateway-name=edge -o jsonpath='{.items[0].metadata.name}')
 kubectl -n envoy-gateway-system port-forward pod/$POD 19000:19000 &
 curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
   | jq -r '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters | to_entries[] | "[\(.key)] \(.value.name)"'
-# expected: [0] envoy.filters.http.ext_authz/securitypolicy/networking/edge-ext-auth   [1] …router
-# and the headers really are on it:
+# expected (4 ext_authz filters in name order, then router):
+#   [0] …ext_authz/securitypolicy/lanraragi/gate-ext-auth
+#   [1] …ext_authz/securitypolicy/neokikoeru/gate-ext-auth
+#   [2] …ext_authz/securitypolicy/qbittorrent/gate-ext-auth
+#   [3] …ext_authz/securitypolicy/syncthing/gate-ext-auth
+#   [4] envoy.filters.http.router
+# and the headers really are on each of them (the first shown):
 curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
   | jq -c '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters[0].typed_config.http_service.authorization_request.headers_to_add'
 ```
 
-A gated name answering **400** from `auth.<zone>` is the two headers not arriving: the patch
-(`kubectl -n networking get envoypatchpolicy -o jsonpath='{.items[*].status.conditions[*].message}'`),
-the switch (`enableEnvoyPatchPolicy` on the EnvoyGateway config), or the index (the chain above).
-
-**Signing keys** live in `pg`'s database, encrypted with `STORAGE_KEY`
-(`apps/voidauth/voidauth-secret.sops.yaml`). There is no rotation endpoint: VoidAuth's
-`makeKeysValid` mints a new JWK when the active one nears expiry and keeps the old ones valid
-until every token they signed has. Verify the served set rather than assuming:
-
-```bash
-curl -s "https://auth.<zone>/oidc/jwks" | jq -r '.keys[] | "kid=\(.kid) alg=\(.alg)"'
-```
-
-**First start** has no bootstrap password: VoidAuth creates `auth_admin` and logs a one-day
-password-reset link. Mint a fresh one with the CLI in the pod:
-
-```bash
-kubectl -n voidauth exec deploy/voidauth -c app -- node ./dist/index.mjs user password-reset auth_admin
-```
-
-**Jellyfin's LDAP plugin** (configuration lives on Jellyfin's `/config` volume, not in git):
-
-```text
-LDAP Server:      voidauth.voidauth.svc     Port: 3890
-Bind User:        cn=ldap_bind,dc=voidauth   (password: LDAP_BIND_PASSWORD in voidauth-secret)
-Search Base DN:   dc=voidauth
-Search Filter:    (memberOf=cn=JellyfinUser,ou=groups,dc=voidauth)
-Admin Filter:     (memberOf=cn=JellyfinAdmin,ou=groups,dc=voidauth)
-Attributes:       uid, mail                  Enable User Creation: yes
-```
-
-Probe the bind path after any VoidAuth upgrade — `ldapsearch` is the truth, not the plugin's UI:
-
-```bash
-kubectl -n voidauth run ldap-probe --rm -i --restart=Never --image=ldapsearch:1.0.0 -- \
-  -x -H ldap://voidauth.voidauth.svc:3890 -D cn=ldap_bind,dc=voidauth -w "$LDAP_BIND_PASSWORD" \
-  -b dc=voidauth '(memberOf=cn=JellyfinUser,ou=groups,dc=voidauth)' uid
-```
+A gated name answering **400** from `auth.<zone>` is the two headers not arriving: a `name`
+instead of `key` in the patch value (Envoy fails the xDS unmarshal and rejects the whole
+listener — every route 400), the switch (`enableEnvoyPatchPolicy` on the EnvoyGateway config),
+or the index (the chain above). A **forbidden?reason=proxyauth_domain_no_match** on a gated name
+is its ProxyAuth Domain row missing or misspelled (a `synthhing.<zone>/*` typo did exactly
+that) — the list query above is how to see it.
 
 ### Two facts that cost time to learn
 

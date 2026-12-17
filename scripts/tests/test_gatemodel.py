@@ -35,7 +35,7 @@ def _gate(
     routes: dict[str, list[str]] | None = None,
 ) -> hostclass.HostClasses:
     return hostclass.HostClasses(
-        apps if apps is not None else {"spine": {"name": "spine", "edge": "sso"}},
+        apps if apps is not None else {"spine": {"name": "spine", "edge": "gated"}},
         pivot if pivot is not None else {"flux-webhook": {"name": "flux-webhook", "edge": "machine"}},
         routes
         if routes is not None
@@ -48,9 +48,9 @@ def _green_sp() -> dict:
     return {
         "apiVersion": "gateway.envoyproxy.io/v1alpha1",
         "kind": "SecurityPolicy",
-        "metadata": {"name": "edge-ext-auth", "namespace": "networking"},
+        "metadata": {"name": "gate-ext-auth", "namespace": "spine"},
         "spec": {
-            "targetRefs": [{"kind": "Gateway", "name": "edge"}],
+            "targetRefs": [{"kind": "HTTPRoute", "name": "spine"}],
             "extAuth": {
                 "failOpen": False,
                 "headersToExtAuth": [
@@ -88,10 +88,10 @@ def _green_epp() -> dict:
                     "name": gatemodel.PATCH_LISTENER,
                     "operation": {
                         "op": "add",
-                        "path": gatemodel.PATCH_PATH,
+                        "path": gatemodel.PATCH_PATH_FMT.format(index=0),
                         "value": [
-                            {"name": "x-forwarded-host", "value": "%REQ(HOST)%"},
-                            {"name": "x-forwarded-uri", "value": "%REQ(X-ENVOY-ORIGINAL-PATH?)%"},
+                            {"key": "x-forwarded-host", "value": "%REQ(HOST)%"},
+                            {"key": "x-forwarded-uri", "value": "%REQ(X-ENVOY-ORIGINAL-PATH?)%"},
                         ],
                     },
                 }
@@ -101,6 +101,11 @@ def _green_epp() -> dict:
 
 
 _GREEN_CHART = "config:\n  envoyGateway:\n    extensionApis:\n      enableEnvoyPatchPolicy: true\n"
+
+
+def _gp(doc: object, app: str = "spine", gated: tuple[str, ...] = ("spine",)) -> tuple[str, ...]:
+    """diagnose_gate_policy over one app's securitypolicy.yaml (the gate is per gated app)."""
+    return gatemodel.diagnose_gate_policy({f"apps/{app}/securitypolicy.yaml": doc}, list(gated))
 
 
 def _green_ctp() -> dict:
@@ -158,11 +163,11 @@ class GateModelTest(unittest.TestCase):
             _gate(),
             ["spine"],
             [_green_route()],
-            _green_sp(),
             _green_ctp(),
+            security_policy_docs={"apps/spine/securitypolicy.yaml": _green_sp()},
+            gateway_security_policy_doc=None,
             envoy_patch_policy_doc=_green_epp(),
             envoy_proxy_doc={"spec": {}},
-            security_policy_docs={"infrastructure/edge/securitypolicy.yaml": _green_sp()},
             envoy_gateway_chart_text=_GREEN_CHART,
         )
         self.assertEqual(diags, (), diags)
@@ -191,28 +196,27 @@ class GateModelTest(unittest.TestCase):
         self.assertIn("Infra Pivot row flux-webhook owns flux-webhook.example.com", "\n".join(msgs))
 
     def test_gate_policy_missing_and_shape_guards(self):
-        self.assertEqual(
-            gatemodel.diagnose_gate_policy(None),
-            ("infrastructure/edge/securitypolicy.yaml is missing — nothing gates the edge",),
-        )
+        missing = gatemodel.diagnose_gate_policy({}, ["spine"])
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("apps/spine/securitypolicy.yaml is missing", missing[0])
         self.assertIn(
             "`metadata` is int",
-            gatemodel.diagnose_gate_policy({"metadata": 7, "spec": _green_sp()["spec"]})[0],
+            _gp({"metadata": 7, "spec": _green_sp()["spec"]})[0],
         )
         self.assertIn(
             "`spec` is int",
-            gatemodel.diagnose_gate_policy(
-                {"kind": "SecurityPolicy", "metadata": {"namespace": "networking"}, "spec": 7}
+            _gp(
+                {"kind": "SecurityPolicy", "metadata": {"namespace": "spine"}, "spec": 7}
             )[0],
         )
 
         bad_targets = _green_sp()
         bad_targets["spec"]["targetRefs"] = [7]
-        self.assertIn("`targetRefs[0]` is int", gatemodel.diagnose_gate_policy(bad_targets)[0])
+        self.assertIn("`targetRefs[0]` is int", _gp(bad_targets)[0])
 
         bad_ext = _green_sp()
         bad_ext["spec"]["extAuth"] = 7
-        msgs = gatemodel.diagnose_gate_policy(bad_ext)
+        msgs = _gp(bad_ext)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("`extAuth` is int", msgs[0])
 
@@ -220,7 +224,7 @@ class GateModelTest(unittest.TestCase):
         bad_headers["spec"]["extAuth"]["failOpen"] = True
         bad_headers["spec"]["extAuth"]["http"]["backendRefs"] = [7]
         bad_headers["spec"]["extAuth"]["headersToExtAuth"] = ["cookie", 7]
-        joined = "\n".join(gatemodel.diagnose_gate_policy(bad_headers))
+        joined = "\n".join(_gp(bad_headers))
         self.assertIn("extAuth.failOpen must be present and false", joined)
         self.assertIn("`extAuth.http.backendRefs[0]` is int", joined)
         self.assertIn("`extAuth.headersToExtAuth[1]` is int", joined)
@@ -230,7 +234,7 @@ class GateModelTest(unittest.TestCase):
         grpc_shape["spec"]["extAuth"]["grpc"] = {
             "backendRefs": [{"name": "opa", "namespace": "opa", "port": 9191}]
         }
-        msgs = gatemodel.diagnose_gate_policy(grpc_shape)
+        msgs = _gp(grpc_shape)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("extAuth.grpc is the ADR-0085 shape", msgs[0])
 
@@ -238,13 +242,13 @@ class GateModelTest(unittest.TestCase):
         wrong_backend["spec"]["extAuth"]["http"]["backendRefs"] = [
             {"name": "casdoor", "namespace": "casdoor", "port": 8000}
         ]
-        msgs = gatemodel.diagnose_gate_policy(wrong_backend)
+        msgs = _gp(wrong_backend)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("must reach voidauth/voidauth:3000", msgs[0])
 
         wrong_path = _green_sp()
         wrong_path["spec"]["extAuth"]["http"]["path"] = "/api/authz/auth-request"
-        msgs = gatemodel.diagnose_gate_policy(wrong_path)
+        msgs = _gp(wrong_path)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("extAuth.http.path must be '/api/authz/forward-auth'", msgs[0])
 
@@ -254,7 +258,7 @@ class GateModelTest(unittest.TestCase):
             "Remote-Email",
             "Remote-Name",
         ]
-        msgs = gatemodel.diagnose_gate_policy(missing_trusted)
+        msgs = _gp(missing_trusted)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("headersToBackend is missing ['Remote-Groups']", msgs[0])
 
@@ -264,18 +268,18 @@ class GateModelTest(unittest.TestCase):
             "x-forwarded-for",
             "x-forwarded-proto",
         ]
-        msgs = gatemodel.diagnose_gate_policy(missing_cookie)
+        msgs = _gp(missing_cookie)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("headersToExtAuth is missing 'cookie'", msgs[0])
 
         # x-id-token is NOT required any more: VoidAuth reads the session cookie itself.
         no_id_token = _green_sp()
         self.assertNotIn("x-id-token", no_id_token["spec"]["extAuth"]["headersToExtAuth"])
-        self.assertEqual(gatemodel.diagnose_gate_policy(no_id_token), ())
+        self.assertEqual(_gp(no_id_token), ())
 
         open_gate = _green_sp()
         open_gate["spec"]["extAuth"]["failOpen"] = True
-        msgs = gatemodel.diagnose_gate_policy(open_gate)
+        msgs = _gp(open_gate)
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("extAuth.failOpen must be present and false", msgs[0])
 
@@ -310,7 +314,7 @@ class GateModelTest(unittest.TestCase):
 
         extra = _green_epp()
         extra["spec"]["jsonPatches"][0]["operation"]["value"].append(
-            {"name": "x-forwarded-proto", "value": "%REQ(X-FORWARDED-PROTO)%"}
+            {"key": "x-forwarded-proto", "value": "%REQ(X-FORWARDED-PROTO)%"}
         )
         msgs = gatemodel.diagnose_forwarded_headers_patch(extra)
         self.assertEqual(len(msgs), 1, msgs)
@@ -318,42 +322,39 @@ class GateModelTest(unittest.TestCase):
 
         self.assertEqual(gatemodel.diagnose_forwarded_headers_patch(_green_epp()), ())
 
-    def test_only_one_security_policy_may_carry_ext_auth(self):
-        two = gatemodel.diagnose_single_gate_policy(
-            {
-                "apps/a/securitypolicy.yaml": _green_sp(),
-                "apps/b/securitypolicy.yaml": _green_sp(),
-            }
+    def test_the_gate_is_per_gated_route(self):
+        # a Gateway-scoped extAuth asks every route; VoidAuth's ProxyAuth has no bypass.
+        gw = gatemodel.diagnose_gate_policy(
+            {"apps/spine/securitypolicy.yaml": _green_sp()},
+            ["spine"],
+            gateway_doc=_green_sp(),
         )
-        self.assertEqual(len(two), 1, two)
-        self.assertIn("apps/a/securitypolicy.yaml, apps/b/securitypolicy.yaml", two[0])
+        self.assertEqual(len(gw), 1, gw)
+        self.assertIn("Gateway-scoped SecurityPolicy with an extAuth block", gw[0])
 
-        one = gatemodel.diagnose_single_gate_policy(
-            {"infrastructure/edge/securitypolicy.yaml": _green_sp()}
-        )
-        self.assertEqual(one, ())
+        # a gated row with no policy is a dark name
+        missing = gatemodel.diagnose_gate_policy({}, ["spine"])
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("apps/spine/securitypolicy.yaml is missing", missing[0])
 
-        ordered = gatemodel.diagnose_single_gate_policy(
-            {"infrastructure/edge/securitypolicy.yaml": _green_sp()},
-            {
-                "spec": {
-                    "filterOrder": [
-                        {
-                            "name": "envoy.filters.http.oauth2",
-                            "before": "envoy.filters.http.ext_authz",
-                        }
-                    ]
-                }
-            },
+        # a non-gated app carrying extAuth breaks its own clients and shifts the patch indices
+        non_gated = gatemodel.diagnose_gate_policy(
+            {"apps/spine/securitypolicy.yaml": _green_sp(), "apps/other/securitypolicy.yaml": _green_sp()},
+            ["spine"],
         )
-        self.assertEqual(len(ordered), 1, ordered)
-        self.assertIn("spec.filterOrder must be absent", ordered[0])
+        self.assertEqual(len(non_gated), 1, non_gated)
+        self.assertIn("apps/other/securitypolicy.yaml: carries an extAuth block but the row is not `gated`", non_gated[0])
 
-        unordered = gatemodel.diagnose_single_gate_policy(
-            {"infrastructure/edge/securitypolicy.yaml": _green_sp()},
-            {"spec": {}},
+        green = gatemodel.diagnose_gate_policy(
+            {"apps/spine/securitypolicy.yaml": _green_sp()}, ["spine"]
         )
-        self.assertEqual(unordered, ())
+        self.assertEqual(green, ())
+
+        # the patch must carry one entry per gated filter: with 2 gated apps index 1 is required
+        epp = _green_epp()
+        msgs = gatemodel.diagnose_forwarded_headers_patch(epp, gated_count=2)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("filter index 1", msgs[0])
 
     def test_the_patch_switch_must_be_on(self):
         off = gatemodel.diagnose_patch_switch(
@@ -426,10 +427,7 @@ class TotalTest(unittest.TestCase):
         for doc in (None, 7, {}, {"spec": 7}, {"metadata": 7, "spec": {}}, {"spec": {"extAuth": 7}}):
             self.assertIsInstance(gatemodel.diagnose_forwarded_headers_patch(doc), tuple)
             self.assertIsInstance(gatemodel.diagnose_ext_auth_source(doc), tuple)
-            self.assertIsInstance(gatemodel.diagnose_gate_policy(doc), tuple)
-            self.assertIsInstance(
-                gatemodel.diagnose_single_gate_policy({"a": doc, "b": doc}, doc), tuple
-            )
+            self.assertIsInstance(_gp(doc), tuple)
             self.assertIsInstance(gatemodel.diagnose_patch_switch(doc), tuple)
 
 

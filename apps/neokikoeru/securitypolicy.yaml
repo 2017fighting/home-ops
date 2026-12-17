@@ -1,0 +1,51 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+# THE GATE, per route (ADR-0091 D3, amended 2026-12-18). Only the four `gated` rows carry a
+# SecurityPolicy; every other route on the edge (sso, native, machine) is not asked at all.
+#
+# WHY PER-ROUTE AND NOT ONE GATEWAY-SCOPED POLICY. VoidAuth's ProxyAuth has NO bypass: a
+# hostname with no ProxyAuth Domain row is a redirect to the forbidden page, and a row still
+# requires a signed-in session. A Gateway-scoped policy therefore challenges every route, and
+# the twenty names whose clients cannot answer a browser (a TV's Jellyfin, Bitwarden's phone
+# apps, a GitHub webhook) are refused — measured on the live edge 2026-12-18: 19 of 23
+# hostnames answered 302 to /forbidden?reason=proxyauth_domain_no_match. So the gate is opt-in
+# per gated row again (the shape gate-oidc had under ADR-0085, minus the oidc block).
+#
+# This file is byte-identical across the four gated apps except the targetRef name; check 4c
+# asserts the extAuth block and that no non-gated app carries one.
+#
+# The `extAuth` block points at VoidAuth's forward-auth (ADR-0091 D3). The two headers VoidAuth
+# needs and Envoy does not send are added by infrastructure/edge/envoypatchpolicy.yaml, which
+# patches all four of these filters by index — 0..3 in name order (lanraragi, neokikoeru,
+# qbittorrent, syncthing) — and check 4c pins the count, because a fifth policy or an app
+# renamed into the middle would shift them.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: gate-ext-auth
+  namespace: neokikoeru
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: neokikoeru
+  extAuth:
+    failOpen: false
+    headersToExtAuth:
+      - accept
+      - cookie
+      - authorization
+      - proxy-authorization
+      - x-forwarded-proto
+      - x-forwarded-for
+    http:
+      backendRefs:
+        - name: voidauth
+          namespace: voidauth
+          port: 3000
+      path: /api/authz/forward-auth
+      headersToBackend:
+        - Remote-User
+        - Remote-Email
+        - Remote-Name
+        - Remote-Groups

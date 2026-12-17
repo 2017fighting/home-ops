@@ -141,7 +141,8 @@ SPINE: dict[str, str] = {
           inputs:
             - name: authelia
               path: apps/authelia
-              edge: native
+              edge: gated
+              gateGroups: [auth_admins]
               deps:
                 - name: edge
             - name: casdoor
@@ -391,16 +392,18 @@ SPINE: dict[str, str] = {
                 -----END AGE ENCRYPTED FILE-----
         """,
     # ---- the edge: the policies check 4c asserts -------------------------
-    "infrastructure/edge/securitypolicy.yaml": """\
+    # The gate is per gated row (ADR-0091 D3 amended): authelia is the fixture's gated app.
+    "apps/authelia/securitypolicy.yaml": """\
         apiVersion: gateway.envoyproxy.io/v1alpha1
         kind: SecurityPolicy
         metadata:
-          name: edge-ext-auth
-          namespace: networking
+          name: gate-ext-auth
+          namespace: authelia
         spec:
           targetRefs:
-            - kind: Gateway
-              name: edge
+            - group: gateway.networking.k8s.io
+              kind: HTTPRoute
+              name: authelia
           extAuth:
             failOpen: false
             headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"]
@@ -434,9 +437,9 @@ SPINE: dict[str, str] = {
                 op: add
                 path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/authorization_request/headers_to_add
                 value:
-                  - name: x-forwarded-host
+                  - key: x-forwarded-host
                     value: "%REQ(HOST)%"
-                  - name: x-forwarded-uri
+                  - key: x-forwarded-uri
                     value: "%REQ(X-ENVOY-ORIGINAL-PATH?)%"
         """,
     # The cluster-wide switch EnvoyPatchPolicy needs (ADR-0091 D4).
@@ -1758,7 +1761,7 @@ class LintCheckTest(FixtureTree):
         parentRef).
         """
         self.patch(
-            "infrastructure/edge/securitypolicy.yaml",
+            "apps/authelia/securitypolicy.yaml",
             "failOpen: false",
             "failOpen: true",
         )
@@ -1769,7 +1772,7 @@ class LintCheckTest(FixtureTree):
         )
         messages = [f.msg for f in self.findings()]
         self.assertEqual(len(messages), 2, messages)
-        self.assertTrue(messages[0].startswith("infrastructure/edge/securitypolicy.yaml"), messages)
+        self.assertTrue(messages[0].startswith("apps/authelia/securitypolicy.yaml"), messages)
         self.assertTrue(messages[1].startswith("apps/spine: httproute.yaml hand-writes"), messages)
 
     # -- 1. registry --------------------------------------------------------
@@ -2039,7 +2042,7 @@ class LintCheckTest(FixtureTree):
         self.assertEqual(self.labels(), ["route"])
 
     def test_gate_policy_and_ext_auth_source_adapt_missing_and_edited_edge_policies(self):
-        self.delete("infrastructure/edge/securitypolicy.yaml")
+        self.delete("apps/authelia/securitypolicy.yaml")
         self.assert_only("gate")
         self.assertIn("securitypolicy.yaml is missing", self.messages()[0])
 
@@ -2198,7 +2201,6 @@ class LintCheckTest(FixtureTree):
             apiVersion: kustomize.config.k8s.io/v1beta1
             kind: Kustomization
             resources:
-              - securitypolicy.yaml
               - clienttrafficpolicy.yaml
               - envoypatchpolicy.yaml
             """,
@@ -2251,7 +2253,6 @@ class LintCheckTest(FixtureTree):
             apiVersion: kustomize.config.k8s.io/v1beta1
             kind: Kustomization
             resources:
-              - securitypolicy.yaml
               - clienttrafficpolicy.yaml
               - envoypatchpolicy.yaml
             """,

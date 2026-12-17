@@ -7,8 +7,8 @@
 #
 #   ExtAuth: backend ref to Service voidauth/voidauth not permitted by any ReferenceGrant
 #
-# Only the Gateway-scoped `edge-ext-auth` (networking) names this Service; the four route-scoped
-# policies that used to name OPA's retired with it.
+# The four gated apps' route-scoped SecurityPolicies (ADR-0091 D3 amended) name this Service;
+# they live in the apps' own namespaces, so `from` lists all four.
 apiVersion: gateway.networking.k8s.io/v1beta1
 kind: ReferenceGrant
 metadata:
@@ -18,7 +18,16 @@ spec:
   from:
     - group: gateway.envoyproxy.io
       kind: SecurityPolicy
-      namespace: networking
+      namespace: lanraragi
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: neokikoeru
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: qbittorrent
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: syncthing
   to:
     - group: ""
       kind: Service
