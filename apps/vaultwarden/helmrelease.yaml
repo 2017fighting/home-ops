@@ -38,7 +38,7 @@ spec:
                 cpu: 50m
                 memory: 128Mi
               limits:
-                memory: 224Mi # 7d peak ~151Mi
+                memory: 512Mi # OOMKilled twice at 224Mi on 2026-12-17
             env:
               - name: VW_DB_PASSWORD # ordered: defined before the URL that references it
                 valueFrom:
