@@ -50,6 +50,10 @@ resources:
   # is a managed.roles row, the Database CR creates only the database.
   - role-password-rauthy.sops.yaml
   - pg-rauthy.yaml
+  # ADR-0091: VoidAuth's directory database — the same pairing as Rauthy's above, and
+  # it also holds the gate's ProxyAuth Domain table once PR3 moves the gate.
+  - role-password-voidauth.sops.yaml
+  - pg-voidauth.yaml
   # Not an app's database (#310): a dedicated `ops` database, declared only so
   # pg_stat_statements has a home that belongs to no app's lifecycle. See the
   # file's header for why it is `retain`, why it cannot be the `postgres`

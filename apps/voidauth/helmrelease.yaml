@@ -1,0 +1,147 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# VoidAuth — the cluster's user directory and OIDC provider (ADR-0091), replacing Rauthy
+# (ADR-0084). It is deployed here EMPTY and does nothing until PR2 re-points every OIDC
+# client, the apiserver and the Jellyfin plugin at it; until that merge Rauthy is still
+# the directory, and this pod is a second one with no users.
+#
+# WHY IT EXISTS: two things about Rauthy were patches rather than features — its LDAPS
+# directory lists only users with a PAM account (apps/rauthy-pam-sync existed to create
+# them), and its gate needed a dedicated `edge` OIDC client plus OPA to verify tokens.
+# VoidAuth's LDAP has no PAM layer (every user binds), and its ProxyAuth endpoint
+# (/api/authz/forward-auth) does the gate's access control itself — so PR3 retires OPA,
+# the `edge` client and the four per-route SecurityPolicies.
+#
+# Shape:
+# - Plain HTTP on 3000 behind the edge (the edge terminates TLS). `TRUSTED_PROXIES` is
+#   the Envoy data plane's pod CIDR in configmap.yaml — the same boundary Rauthy's
+#   `trusted_proxies` used, and what makes VoidAuth honour X-Forwarded-* headers.
+# - LDAP on 3890, PLAINTEXT, ClusterIP-only: the one consumer is Jellyfin inside the
+#   cluster (ADR-0091 D2), and a password crosses the pod network the same way every
+#   other in-cluster login does. No certificate (Rauthy needed one for LDAPS).
+# - Postgres on the cluster's cnpg (`pg-voidauth`), password from the reflector mirror
+#   of voidauth-role-password (Role-Password Mirror) — never in secret.sops.yaml.
+# - `readOnlyRootFilesystem` with /app/config and /tmp as emptyDirs: /app/config holds
+#   uploads (avatars, app logos) which are re-uploadable, and the image declares it a
+#   VOLUME. Nothing on a PVC is state the cluster cannot rebuild.
+#
+# FIRST START (runbook, ADR-0091 D6): VoidAuth has no bootstrap password. It creates
+# `auth_admin` and logs a password-reset link valid for ONE DAY — `kubectl -n voidauth
+# logs deploy/voidauth | grep -A1 'Password reset link'`. If the day has passed, the
+# CLI mints a new one: `kubectl -n voidauth exec deploy/voidauth -- node ./dist/index.mjs
+# user password-reset auth_admin`.
+#
+# Image ghcr.io/voidauth/voidauth — upstream's own registry, pinned tag (ADR-0026).
+# The image runs as root by default (`USER 0:0` in its Dockerfile); we run it as 1000.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: voidauth
+  namespace: voidauth
+spec:
+  releaseName: voidauth
+  interval: 30m
+  timeout: 15m
+  targetNamespace: voidauth
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        type: deployment
+        strategy: Recreate
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: ghcr.io/voidauth/voidauth
+              tag: "1.19.4"
+              pullPolicy: IfNotPresent
+            envFrom:
+              - configMapRef:
+                  name: voidauth-env
+              - secretRef:
+                  name: voidauth-secret
+            env:
+              - name: TZ
+                value: Asia/Shanghai
+              # The Role-Password Mirror already mirrors the database namespace's Secret into
+              # this one; an env var is how VoidAuth reads it (DB_PASSWORD), so the password
+              # has exactly one home.
+              - name: DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: voidauth-role-password
+                    key: password
+            securityContext:
+              runAsUser: 1000
+              runAsGroup: 1000
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            resources:
+              # No measurement yet (this app has never run here). Floor for a Node/Express
+              # service with its knex pool plus the LDAP listener; revisit with
+              # `mise run sizing-audit`.
+              requests:
+                cpu: 50m
+                memory: 192Mi
+              limits:
+                memory: 512Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthcheck
+                    port: &port 3000
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthcheck
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthcheck
+                    port: *port
+                  # The first start runs every knex migration and creates `auth_admin`
+                  # before it listens — generous on purpose, like Rauthy's was.
+                  failureThreshold: 60
+                  periodSeconds: 10
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 3000
+            protocol: TCP
+          ldap: # ClusterIP-only: the in-cluster Jellyfin backend, never an edge name
+            port: 3890
+            protocol: TCP
+    persistence:
+      data: # /app/config: avatars, OIDC app logos — uploads, re-uploadable, not state
+        type: emptyDir
+        globalMounts:
+          - path: /app/config
+      tmp:
+        type: emptyDir
+        globalMounts:
+          - path: /tmp

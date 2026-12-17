@@ -544,7 +544,9 @@ SCHEMAS = (
 )
 
 # Public names that must never carry `public: true` because they serve the IdP before any session.
-PROTECTED_PUBLIC_NAMES = ("rauthy",)
+# `rauthy` stays until its retire PR (ADR-0091): the check is a name set, not a lookup of
+# "which row is the IdP", so a retired name in it is harmless and a missing one is not.
+PROTECTED_PUBLIC_NAMES = ("rauthy", "voidauth")
 
 
 def undescribed_kind(

@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# VoidAuth's database (ADR-0091): the directory + OIDC provider + ProxyAuth policy table
+# that replaces Rauthy. Postgres rather than VoidAuth's SQLite option, for the reason every
+# directory here has had: the cluster already backs up, snapshots and restores this cnpg
+# cluster, and a directory with its own backup story is a directory that gets restored wrong.
+# `owner` matches the `managed.roles` row in cluster-pg.yaml — the Database CR creates the
+# database but NOT its owner role — and VoidAuth runs its own knex migrations on first start.
+#
+# Unlike Rauthy's, this database is also where the GATE's access-control table lives (the
+# ProxyAuth Domains, ADR-0091 D3): a UI-edited row per gated hostname. That state is not in
+# git; the runbook records what the rows should say.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-voidauth
+  namespace: database
+spec:
+  name: "voidauth"
+  owner: "voidauth"
+  cluster:
+    name: pg
+  databaseReclaimPolicy: delete

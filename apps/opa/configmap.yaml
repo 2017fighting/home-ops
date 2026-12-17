@@ -141,6 +141,9 @@ data:
         "agent-swarm.${cluster_domain}": {
           "class": "bypass"
         },
+        "auth.${cluster_domain}": {
+          "class": "bypass"
+        },
         "flux-webhook.${cluster_domain}": {
           "class": "bypass"
         },

@@ -1,0 +1,68 @@
+---
+# yaml-language-server: $schema=https://kubernetes-json-schema.maartenhus.nl/master-standalone/configmap-v1.json
+# VoidAuth's non-secret configuration (ADR-0091). Everything VoidAuth reads is an
+# environment variable — there is no config file — so this ConfigMap is the whole of it
+# and the secret half is voidauth-secret.sops.yaml (STORAGE_KEY, LDAP_BIND_PASSWORD).
+#
+# What is NOT here, and why:
+# - `STORAGE_KEY` / `LDAP_BIND_PASSWORD`: voidauth-secret.sops.yaml. STORAGE_KEY encrypts
+#   the OIDC client secrets and signing keys AT REST in Postgres; losing it loses every
+#   client secret, so it is SOPS'd like the DB password it sits beside.
+# - `DB_PASSWORD`: the Role-Password Mirror's `voidauth-role-password`, injected as
+#   DB_PASSWORD in helmrelease.yaml.
+#
+# `${cluster_domain}` is substituted by Flux at apply (ADR-0082) — no literal zone.
+#
+# The issuer is APP_URL itself — `https://auth.<zone>`, no path and no trailing slash
+# (Rauthy's was `https://idm.<zone>/auth/v1/`). That is the exact `iss` every token
+# carries from PR2 on, and the string each OIDC client's issuer config names.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: voidauth-env
+  namespace: voidauth
+data:
+  APP_URL: https://auth.${cluster_domain}
+  # The Envoy data plane's pod CIDR — the same boundary ClientTrafficPolicy uses for
+  # X-Forwarded-For trust. VoidAuth honours X-Forwarded-* only from these peers, which
+  # is what makes the client IP (rate limiting, audit) and the proxy's scheme real.
+  TRUSTED_PROXIES: 10.244.0.0/16
+  APP_TITLE: VoidAuth
+  # The session cookie's domain defaults to APP_URL's base domain (the zone), so one
+  # login covers every gated name — the property ADR-0085 D1 bought with Envoy's
+  # `cookieDomain`, kept.
+  SESSION_DOMAIN: ${cluster_domain}
+  # Self-service signup (ADR-0091 D4): the tailnet is the boundary (ADR-0051 — this name
+  # is not `public:`), so there is no approval queue. A new account gets every
+  # `autoAssign` group (JellyfinUser today) and holds no other permission until an admin
+  # adds one. `SIGNUP_REQUIRES_APPROVAL=false` is what makes a signup a login; the
+  # default (`true`) would leave the account unable to sign in until approved.
+  SIGNUP: "true"
+  SIGNUP_REQUIRES_APPROVAL: "false"
+  # The Mail Relay (CONTEXT.md): plaintext, unauthenticated, in-cluster, port 25.
+  # SMTP_NOAUTH is the relay's shape — VoidAuth refuses an empty SMTP_USER otherwise.
+  # Email verification stays on (the default when SMTP_HOST is set): a signup proves the
+  # address before it can reset a password through it.
+  SMTP_HOST: smtp-relay.smtp-relay.svc
+  SMTP_PORT: "25"
+  SMTP_NOAUTH: "true"
+  SMTP_FROM: voidauth@${cluster_domain}
+  # The read-only LDAP server for the Jellyfin LDAP plugin (ADR-0091 D2). ClusterIP-only:
+  # port 3890 never gets an HTTPRoute. Plain, not LDAPS: the only client is inside the
+  # cluster, and Rauthy needed a certificate only because it had no plain listener.
+  #
+  # `LDAP_BASE_DN` carries no zone: a DN is a namespace, not a DNS name (the rule
+  # rauthy's configmap.yaml wrote). The service bind is `cn=ldap_bind,dc=voidauth` with
+  # the password in voidauth-secret; a search requires that bind (VoidAuth refuses
+  # anonymous searches except a root DSE lookup).
+  LDAP_ENABLED: "true"
+  LDAP_PORT: "3890"
+  LDAP_BASE_DN: dc=voidauth
+  LDAP_BIND_DN: cn=ldap_bind,dc=voidauth
+  # Postgres on the cluster's cnpg (ADR-0091 D1). DB_PASSWORD comes from the mirror.
+  DB_ADAPTER: postgres
+  DB_HOST: pg-rw.database.svc
+  DB_PORT: "5432"
+  DB_USER: voidauth
+  DB_NAME: voidauth
+  DB_SSL: "false"

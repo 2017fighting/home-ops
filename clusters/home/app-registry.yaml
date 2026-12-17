@@ -381,6 +381,20 @@ spec:
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
+    - name: voidauth
+      path: apps/voidauth
+      # `sso`: the directory and OIDC provider itself (ADR-0091), so the gate cannot sit in
+      # front of it — a gate that asks the identity store to authenticate the request it
+      # is meant to answer is a loop. Its own login is the boundary. Not `public:` (ADR-0051):
+      # the signup page is a tailnet surface. Deployed EMPTY in this PR; PR2 re-points every
+      # OIDC client at it and PR3 makes its ProxyAuth endpoint the gate, after which the
+      # `rauthy` row retires.
+      edge: sso
+      deps:
+        - name: infra-database-cluster
+        - name: reflector
+        - name: smtp-relay # activation + password-reset mail (CONTEXT.md "Mail Relay")
+        - name: edge
     - name: whoami
       path: apps/whoami
       # `sso` (no in-cluster auth): a debug echo server that echoes only the

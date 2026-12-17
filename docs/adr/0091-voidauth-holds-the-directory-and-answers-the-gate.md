@@ -1,0 +1,214 @@
+# VoidAuth holds the directory and answers the gate
+
+Status: Proposed (2026-12-18). Supersedes [ADR-0084](0084-rauthy-holds-the-directory.md) and
+[ADR-0085](0085-envoy-answers-the-gate.md) in full — the directory, the issuer and the gate move
+together, because the reason to move is one property: VoidAuth's ProxyAuth does the gate's access
+control itself. It is landed in three PRs, and this ADR becomes Accepted when the third merges:
+(1) VoidAuth deployed empty, (2) every OIDC client re-pointed, (3) the gate moved and OPA retired.
+Rauthy retires behind a soak in a fourth.
+
+## The problem
+
+Rauthy has been the directory and the issuer for two days, and in that time two pieces of this
+repo exist only to patch its model:
+
+1. **LDAP needs a PAM account per user.** Rauthy's LDAPS directory lists a user only after an
+   admin creates an immutable, lowercase PAM username (`PamUser::insert`, no auto-provision), so
+   `apps/rauthy-pam-sync` runs every ten minutes to create one for every user without it. The
+   directory's own signup cannot produce a user Jellyfin can bind as — a CronJob is what makes
+   the two halves agree.
+2. **The gate is three components.** Envoy's `oidc` filter authenticates against a dedicated
+   `edge` OIDC client, OPA verifies the forwarded ID token against Rauthy's JWKS and answers
+   from a Rego table, and a `filterOrder` knob keeps the authorizer after the authenticator.
+   Each piece is asserted by lint 4c because each can fail silently.
+
+VoidAuth (v1.19.4, read in source) removes both. Its LDAP directory has no PAM layer — every
+user is `uid=<username>,ou=people,<base>` and binds with the VoidAuth password — and its
+ProxyAuth endpoint (`/api/authz/forward-auth`) does what Authelia's `access_control` did:
+identify the session, match the hostname against a table, check the row's groups, answer 200 or
+redirect to the login. One component replaces `edge` + OPA + four per-route SecurityPolicies.
+
+What VoidAuth does NOT fix, and what this ADR therefore has to carry, is the one thing
+ADR-0079 measured: **Envoy Gateway's ext_authz subrequest carries no `X-Forwarded-Host` or
+`X-Forwarded-Uri`**, and VoidAuth's endpoint reads exactly those two (`server/routes/api.ts`,
+`/authz/forward-auth`: `proto && host ? … : null`, then **400**). Authelia worked on this edge
+because its handler falls back to `Host` and the start-line path on its own
+(`handler_authz.go`, `GetXForwardedHost` / `GetXForwardedURI`); Casdoor needed a fork for the
+same two lines; VoidAuth needs them too.
+
+## Decision
+
+### D1 — One directory, on the cluster's Postgres
+
+VoidAuth at `auth.<zone>`, issuer `https://auth.<zone>` — no path, no trailing slash (Rauthy's
+carried `/auth/v1/`). Its data goes to Postgres on the cnpg cluster (`pg-voidauth`, password
+under the Role-Password Mirror) rather than upstream's SQLite option, for the reason every
+directory here has had: the cluster already backs up, snapshots and restores Postgres.
+One replica.
+
+The database holds more than the directory: VoidAuth's ProxyAuth Domain table — the gate's
+policy table — is rows in it (D3). That is the second piece of state a restore has to get
+right, and the runbook says so.
+
+### D2 — Plain LDAP on 3890, ClusterIP-only, one service bind
+
+`LDAP_ENABLED=true`, port 3890, `base_dn = dc=voidauth`. No TLS and no certificate: the one
+consumer is Jellyfin inside the cluster, and Rauthy needed a certificate only because it had
+no plain listener (its LDAPS listener presented TLS from files). A password crosses the pod
+network here the same way every other in-cluster login does.
+
+A **search requires the service bind** (`canSearch` accepts only `LDAP_BIND_DN`;
+anonymous searches are refused except a root-DSE lookup), so the Jellyfin plugin binds as
+`cn=ldap_bind,dc=voidauth` with the SOPS'd `LDAP_BIND_PASSWORD`, then searches
+`ou=people,dc=voidauth`. There is no per-client subtree and no PAM account: **a user is in the
+directory the moment the account exists**, and `rauthy-pam-sync` retires with Rauthy.
+
+VoidAuth's LDAP has the same edge Casdoor had and Rauthy did not: **a user whose account
+requires MFA cannot bind** (`handleBind` → `userCanLogin(user, ['pwd'])`; the docs say it
+plainly). That was the reason ADR-0084 left Casdoor, and it is accepted here on the same terms
+D4 of that ADR set: MFA is opt-in per user, nothing forces it on a Jellyfin user, and a user
+who turns it on has chosen browser SSO over LDAP for that account. The difference from Casdoor
+is that it is a choice — Casdoor's mutex was organization-wide.
+
+### D3 — The gate is VoidAuth's ProxyAuth, and its table is database state
+
+`SecurityPolicy/edge-ext-auth` (Gateway-scoped, `networking`) points `extAuth.http` at
+`voidauth.voidauth.svc:3000` path `/api/authz/forward-auth`, `failOpen: false` (an IdP outage
+still closes the edge), `headersToBackend: [Remote-User, Remote-Email, Remote-Name,
+Remote-Groups]`. Every route on the edge is asked; VoidAuth's table decides — a hostname with
+no row is a redirect to the forbidden page, not a pass-through, which is the same fail-closed
+direction `hosts.json` had. The `edge` OIDC client, OPA, the four `gate-oidc` route policies
+and `EnvoyProxy.spec.filterOrder` all retire with this.
+
+**The table is not in git.** ProxyAuth Domains are rows VoidAuth's admin UI writes (there is
+no `OIDC_<id>_*`-style environment declaration for them), so "which host admits which group"
+leaves the lint's reach for the first time since ADR-0078. That is the same trade ADR-0084 D9
+made for clients and it is accepted deliberately: the alternative is the three-component gate
+this ADR retires. What replaces the assertion is a **runbook** (`docs/agents/commands.md`)
+that states the four rows — one gated hostname each, groups `[auth_admins]` — and a lint check
+(4c, rewritten) that still holds the Gateway policy's shape: `extAuth.http` reaches VoidAuth,
+the two `headers_to_add` names are present in the patch below, and no gated row's
+`gateGroups` names a group other than `auth_admins`.
+
+### D4 — One EnvoyPatchPolicy supplies the two headers
+
+`extensionApis.enableEnvoyPatchPolicy: true` on the EnvoyGateway config (the chart's
+`config.envoyGateway`), and one `EnvoyPatchPolicy` targeting Gateway `edge` adds, to the
+ext_authz filter's `http_service.authorization_request.headers_to_add`:
+
+```
+x-forwarded-host: %REQ(HOST)%
+x-forwarded-uri:  %REQ(X-ENVOY-ORIGINAL-PATH?)%
+```
+
+`x-forwarded-proto` needs no patch — Envoy's HCM sets it and `headersToExtAuth` copies it.
+These are Envoy's native command operators, so no Lua and no second filter; the patch is two
+lines on a filter Envoy Gateway already rendered from the SecurityPolicy.
+
+**Why this and not the alternatives**, each of which was measured or priced:
+
+- `ClientTrafficPolicy.earlyRequestHeaders` — measured (ADR-0079): visible to backends, **not**
+  to the ext_authz subrequest.
+- `SecurityPolicy.extAuth.http.headersToBackend` — the response direction only; the request-side
+  `headers_to_add` is not exposed (EG issue #7703 asks for it; v1.10.1 does not have it).
+- A fork of VoidAuth — ADR-0079's shape (Renovate loses the image, a digest pin, a private
+  package, an exit condition), on a TypeScript build whose whole `dist/` must be rebuilt rather
+  than one Go binary overlaid. Offered upstream instead as a PR from `2017fighting/voidauth`,
+  on the Authelia-precedent argument; when a release carries it, the patch is deleted and this
+  section becomes history.
+- A shim proxy rewriting four header lines — ADR-0079 rejected it: a component whose whole job
+  is four headers, on the one path `failOpen: false` makes fatal.
+
+**What the switch costs, stated as EG states it:** `enableEnvoyPatchPolicy` is a cluster-wide
+permission — anyone who can write that CRD can inject arbitrary proxy configuration, and
+Envoy Gateway's own docs call the API unstable and cite CVE-2026-22771. On a single-tenant
+homelab the writer is Flux and the people who own Flux, who can already write every object in
+the cluster; the real cost is **fragility, not exposure**. The patch path names a filter index
+(`/default_filter_chain/filters/N/…`), and an Envoy Gateway upgrade that reorders the chain
+breaks it — and because the gate is fail-closed, "breaks" is every route on the edge answering
+503. Two things hold that: the patch targets the ext_authz filter **by name in its value**, so
+a reorder that moves it still leaves the add applying to the right filter as long as the index
+is re-measured at each upgrade (`egctl config dump` — the runbook step), and lint asserts
+`filterOrder` is absent so nothing in this repo silently changes the order.
+
+### D5 — Self-registration is on, there is no approval queue, and a group is still the only admission
+
+`SIGNUP=true`, `SIGNUP_REQUIRES_APPROVAL=false`, mail through the Mail Relay. The tailnet is
+the boundary (ADR-0051 — `auth.<zone>` is not `public:`), so the queue Rauthy never had and
+VoidAuth defaults to is switched off: a signup is a login. What a new account can reach is
+decided by groups alone.
+
+**The group vocabulary shrinks to what consumes it.** `friends` and `admins` retire:
+
+| group | why it exists | who gets it |
+| --- | --- | --- |
+| `auth_admins` | VoidAuth's built-in admin group — the UI's own boundary, and the **gate's only admission**: the four gated rows say `gateGroups: [auth_admins]` | `zhao` |
+| `JellyfinUser` | the Jellyfin LDAP plugin's search filter (`memberOf=cn=JellyfinUser,…`) | **`autoAssign`** — every signup, removable per user to revoke one person's Jellyfin |
+| `JellyfinAdmin` | the plugin's admin filter | by hand |
+| `GrafanaSuperAdmin` / `GrafanaAdmin` / `GrafanaEditor` / `GrafanaViewer` | Grafana's `role_attribute_path`, one role per group | by hand |
+
+`JellyfinUser` on `autoAssign` is what "everyone may use Jellyfin" means in VoidAuth's
+vocabulary, and it keeps the one lever `friends` never had: remove the group from a user and
+that account keeps signing into everything else and stops at Jellyfin. `auth_admins` replaces
+`admins` everywhere a consumer named it — the gated rows' `gateGroups`, Grafana's path, the
+headlamp RBAC — and **it is not `autoAssign`**: a stranger who signs up is a Jellyfin user and
+nothing else.
+
+### D6 — Passwords are reset, not migrated; the first admin is a log line
+
+Rauthy's hashes and VoidAuth's argon2id share nothing. `zhao` is re-created through VoidAuth's
+invitation flow and sets a password; `test` is not carried over (ADR-0084 D10's reason stands).
+There is no bootstrap password in SOPS this time: VoidAuth creates `auth_admin` on first start
+and logs a password-reset link **valid for one day**. The runbook step is to read it off the
+pod log within that day, or mint a fresh one with the CLI (`user password-reset auth_admin`)
+— not to park a password in git.
+
+### D7 — The username is the username; RS256 stays
+
+VoidAuth's `preferred_username` is the account's `username` (`db/user.ts`), so `zhao` keeps
+being `zhao` to every OIDC client, the LDAP `uid`, and the username-keyed apps (openlist,
+headlamp). Its provider signs **RS256** (jose, `db/key.ts`), which is what all nine clients
+already consume, and `groups` is in the default scope, so the `groups` claim arrives without a
+per-client matrix. `sub` changes — it is VoidAuth's user id — and that is the cutover's one
+irreversible step: the apps that key on `sub` (grafana `auth_id`, immich `oauthId`, outline
+`providerId`) re-link on first login, exactly as they did when Rauthy replaced Casdoor.
+
+## Consequences
+
+- Two components and one CronJob fewer on the identity path: no OPA, no `edge` client, no
+  `rauthy-pam-sync`, no `filterOrder`. The gate is one `SecurityPolicy` plus one two-line patch.
+- **The policy table leaves git.** Lint 4c's `hosts.json` assertion has no subject; what
+  remains is the policy's shape and the runbook. A ProxyAuth row edited in the UI is live
+  immediately and invisible to review — the property ADR-0078 and ADR-0085 both fought for,
+  given up for the single-component gate.
+- **One EnvoyPatchPolicy, and a cluster-wide switch to allow it.** The patch is position-
+  dependent and the gate is fail-closed, so an Envoy Gateway upgrade that reorders the filter
+  chain turns the edge dark until the index is re-measured. The runbook carries that as a
+  pre-upgrade step; the exit is the upstream PR.
+- LDAP is plain on the pod network, and a user who enables MFA gives up their own LDAP bind
+  (D2). Both are choices Rauthy did not force and VoidAuth does; neither has a consumer who
+  is hurt by it today.
+- **The component is, again, the younger one.** VoidAuth is a single-maintainer Node project
+  (AGPL, one `dist/index.mjs`), and this is the third directory in four days. The mitigations
+  are the ones ADR-0084 named and this repo already runs: pin the image, probe the bind path
+  and the login path after every upgrade, keep Rauthy behind a soak so a rollback does not
+  depend on VoidAuth behaving.
+
+## Considered options
+
+- **Keep Rauthy and fix the two patches in place.** Possible — `rauthy-pam-sync` works, and the
+  three-component gate works (after two silent failures ADR-0085's amendments record). But the
+  patches are the point: a directory whose signup cannot produce a bindable user, and a gate
+  whose authorizer is a separate binary reading a forwarded token, are both shapes VoidAuth
+  does not have.
+- **VoidAuth with the Envoy oidc + OPA gate, issuer swapped.** One fewer moving part on the
+  cutover and the policy table stays in git — and VoidAuth's ProxyAuth sits unused while OPA
+  keeps verifying its tokens. Rejected because the gate is half the reason to move; if the
+  ProxyAuth endpoint cannot be used on this edge, VoidAuth is a lateral move.
+- **Authelia back as the gate, VoidAuth as the directory.** Authelia's handler already has the
+  fallback this ADR patches in, and it is the only forward-auth that works on this edge
+  unmodified. But its access_control is keyed on its OWN session, so VoidAuth's login would
+  not satisfy it — two credential stores again, the duplication ADR-0084 exists to remove.
+- **Wait for VoidAuth to ship the fallback before migrating.** The cleanest path and the one
+  the upstream PR is for; rejected as the *plan* only because it has no date. The patch is the
+  bridge, and the plan deletes it the day a release carries the fix.
