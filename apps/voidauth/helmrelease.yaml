@@ -21,9 +21,10 @@
 #   other in-cluster login does. No certificate (Rauthy needed one for LDAPS).
 # - Postgres on the cluster's cnpg (`pg-voidauth`), password from the reflector mirror
 #   of voidauth-role-password (Role-Password Mirror) — never in secret.sops.yaml.
-# - `readOnlyRootFilesystem` with /app/config and /tmp as emptyDirs: /app/config holds
-#   uploads (avatars, app logos) which are re-uploadable, and the image declares it a
-#   VOLUME. Nothing on a PVC is state the cluster cannot rebuild.
+# - `readOnlyRootFilesystem`, with /app/config, /app/theme and /tmp as emptyDirs. /app/config
+#   holds uploads (avatars, app logos) which are re-uploadable; /app/theme is SEEDED from the
+#   image by an init container because VoidAuth rewrites two files there on every start
+#   (see `seed-theme`); nothing on a PVC is state the cluster cannot rebuild.
 #
 # FIRST START (runbook, ADR-0091 D6): VoidAuth has no bootstrap password. It creates
 # `auth_admin` and logs a password-reset link valid for ONE DAY — `kubectl -n voidauth
@@ -58,6 +59,33 @@ spec:
         strategy: Recreate
         annotations:
           reloader.stakater.com/auto: "true"
+        initContainers:
+          # VoidAuth regenerates its Angular Material theme from APP_COLOR on EVERY start —
+          # it writes theme/_theme-colors.scss and theme/generated-mat-theme.css beside the
+          # image's theme-styles.scss, then reads PRIMARY_COLOR out of the compiled css
+          # (server/util/theme.ts). Under readOnlyRootFilesystem that write fails with EROFS
+          # (measured on the first deploy, 2026-12-18): the UI keeps the image's precompiled
+          # css — the default colour, so invisible — but PRIMARY_COLOR stays at its '#000'
+          # fallback and every email template's button renders black. So /app/theme is an
+          # emptyDir seeded from the image by this init container, in the image's own Node
+          # (the dhi.io base has no shell to `cp` with).
+          seed-theme:
+            image:
+              repository: ghcr.io/voidauth/voidauth
+              tag: "1.19.4"
+              pullPolicy: IfNotPresent
+            command:
+              - node
+              - -e
+              - fs_ = require('fs'); for (const f of fs_.readdirSync('/app/theme')) fs_.copyFileSync('/app/theme/' + f, '/theme-out/' + f)
+            securityContext:
+              runAsUser: 1000
+              runAsGroup: 1000
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
         containers:
           app:
             image:
@@ -137,6 +165,14 @@ spec:
             port: 3890
             protocol: TCP
     persistence:
+      theme: # /app/theme: the init container seeds it from the image (see seed-theme)
+        type: emptyDir
+        advancedMounts:
+          main:
+            seed-theme: # the image's own /app/theme is still visible here — unshadowed
+              - path: /theme-out
+            app:
+              - path: /app/theme
       data: # /app/config: avatars, OIDC app logos — uploads, re-uploadable, not state
         type: emptyDir
         globalMounts:
