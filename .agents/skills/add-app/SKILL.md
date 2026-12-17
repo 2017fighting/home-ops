@@ -13,7 +13,7 @@ Our model differs from upstream bjw-s in three deliberate ways: we register apps
 | Reference app | Shows |
 | --- | --- |
 | `apps/whoami` | Minimal stateless app: namespace + HelmRelease + HTTPRoute, no secrets/persistence |
-| `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, media persistence, multi-app `dependsOn`, glance dashboard annotations |
+| `apps/moviepilot` | envFrom both ConfigMap + SOPS secret, standalone PVCs (`existingClaim`), media persistence, multi-app `dependsOn` |
 | `apps/jellyfin` | GPU via the `nvidia.com/gpu` resource limit (the limit IS the cp-1 pin), CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
 | `apps/vaultwarden` | URL-style DB: mirror env + `$(VAR)`-composed `DATABASE_URL`, stateful PVC |
 | `apps/lanraragi` | `edge: gated` — the registry row's `edge` field IS the whole auth wiring; the route carries nothing |
@@ -27,8 +27,8 @@ Ask the user (AskUserQuestion) for anything not already given:
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
 3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether a human signs in and how far it gets — the registry row's `edge:` class (CONTEXT.md "Gate Class"): `gated` (the edge gate asks for a session, and the row owes `gateGroups:`, for an app with no SSO of its own), `sso` (the gate bypasses — the app is a Rauthy OIDC client), `native`/`machine` (neither, and say why). One field, nothing on the route.
 4. **Scheduling** — nothing to declare by default: the Workload Profile vocabulary is retired (#217). A GPU app pins itself with a `nvidia.com/gpu` resource limit (only cp-1 has the device plugin — the limit IS the pin, and `deps: gpu-operator` + the limit are all the row needs); never put nodeSelector/tolerations inline (lint rejects them).
-5. **State** — does it store data? Which volumes, sizes, and storageClass (`truenas-nfs-retain` for per-app state; a hardlink-substrate registry row — `clusters/home/hardlink-substrate.yaml` — for the shared media mount).
-6. **Database** — CNPG postgres? Then FOUR pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`; (d) a role row in `spec.managed.roles` in `infrastructure/database/cnpg-cluster/cluster.yaml` (`name: <app>`, `login: true`, `passwordSecret.name: <app>-role-password`) — the Database CR does NOT create its owner role; cnpg creates/syncs it from that row (hot-applied, no pod restart). Omitting (d) fails the Database CR with `role "<app>" does not exist` (multica first deploy). The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
+5. **State** — does it store data? Which volumes, sizes, and tiered storageClass (`truenas-nfs-snap90d|snap30d|snap14d|snap7d|scratch`, or `truenas-iscsi-*` per ADR-0075 — `truenas-nfs-retain` is retired; declare standalone `*-pvc.yaml` files and reference them via `existingClaim`, ADR-0055; or add a hardlink-substrate row in `clusters/home/hardlink-substrate.yaml` for the shared media mount).
+6. **Database** — CNPG postgres? Then FOUR pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`; (d) a role row in `spec.managed.roles` in `infrastructure/database/cnpg-cluster/cluster-pg.yaml` (`name: <app>`, `login: true`, `passwordSecret.name: <app>-role-password`) — the Database CR does NOT create its owner role; cnpg creates/syncs it from that row (hot-applied, no pod restart). Omitting (d) fails the Database CR with `role "<app>" does not exist` (multica first deploy). The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). DB password excluded — see step 6. Get exact env var names from upstream — never guess.
 8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, Rauthy OIDC, redis, …).
 9. **Integration surface** — for every stateful dependency (db/cache/queue), enumerate the app's env schema from upstream source BEFORE recommending where state lives: the schema decides the options. (homarr's `REDIS_DATABASE_INDEX` was what made the cluster's shared valkey viable — a recommendation issued before reading it had to be reversed mid-deploy, 2026-11-13.)
@@ -161,12 +161,6 @@ spec:
     service:
       main:
         controller: main
-        annotations: # optional — Glance dashboard card
-          glance/name: <App>
-          glance/icon: di:<icon>
-          glance/url: https://<app>.${cluster_domain}
-          glance/same-tab: "true"
-          glance/description: <one line>
         ports:
           http:
             port: <port>
@@ -179,7 +173,7 @@ spec:
 grep -A1 'ref:' infrastructure/sources/app-template.yaml
 ```
 
-**Optional value blocks** (siblings under `values`; prettier does not sort keys, so order by hand — convention is `controllers`, `defaultPodOptions`, `persistence`, `service`):
+**Optional value blocks** (siblings under `values`; `oxfmt` does not sort keys, so order by hand — convention is `controllers`, `defaultPodOptions`, `persistence`, `service`):
 
 Non-secret env + secret env together (ConfigMap `<app>-env`, Secret `<app>-secret`):
 
@@ -201,15 +195,13 @@ resources:
     memory: 2Gi
 ```
 
-Per-app state (TrueNAS CSI / NFS retain):
+Per-app state (standalone `<app>-<name>-pvc.yaml` with a tiered class such as `truenas-nfs-snap14d`, referenced via `existingClaim` — ADR-0055):
 
 ```yaml
 persistence:
   config:
     type: persistentVolumeClaim
-    accessMode: ReadWriteOnce
-    storageClass: truenas-nfs-retain
-    size: 1Gi
+    existingClaim: <app>-config
     globalMounts:
       - path: /config
 ```

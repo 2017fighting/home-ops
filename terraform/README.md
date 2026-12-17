@@ -23,20 +23,21 @@ environment instead. Everything else already has a working default in
 ## Run
 
 From an **interactive shell inside the repo** (PVE creds come from the global
-chezmoi env.d; the R2 state-backend pair is mapped by the repo `.envrc` —
-`direnv allow` on first use):
+chezmoi env.d; the R2 state-backend pair lives in `terraform/r2-credentials.sops.yaml`
+and is injected per-process by `scripts/bin/terraform` — no `.envrc` and no direnv):
 
 ```bash
 mise run tf-apply        # git pull --ff-only → clean tree → plan gate → confirm → apply (+ snapshot)
 mise run tf-snapshot     # encrypt the current state into the R2 archive prefix (after an apply, or before anything risky)
-terraform -chdir=terraform plan    # read-only; do this from either machine freely
-terraform -chdir=terraform output -raw kubeconfig > ~/.kube/config   # no apply needed
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform plan    # read-only; needs the SOPS env vars below
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform output -raw kubeconfig > ~/.kube/config   # no apply needed
 ```
 
-A bare `terraform plan` needs the node registry credential decrypted by hand — `tf-apply` does this
-itself, and nothing else does (ADR-0029):
+A bare `terraform plan` needs the node registry credential and Cluster Domain decrypted by hand — `tf-apply` does this
+itself, and nothing else does (ADR-0029, ADR-0082):
 
 ```bash
+export TF_VAR_cluster_domain=$(sops -d --extract '["data"]["cluster_domain"]' clusters/home/flux-system/cluster-settings.sops.yaml)
 cd terraform
 export TF_VAR_ghcr_username=$(sops -d --extract '["GHCR_USERNAME"]' registry-credentials.sops.yaml)
 export TF_VAR_ghcr_token=$(sops -d --extract '["GHCR_TOKEN"]' registry-credentials.sops.yaml)

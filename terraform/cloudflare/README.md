@@ -1,7 +1,7 @@
 # Cloudflare edge (the public allowlist + the tunnel)
 
-The public edge's declarative half: **three names, one tunnel, one Access application**
-(ADR-0051). `apps/` and Flux own everything inside the cluster; this root owns everything
+The public edge's declarative half: **five public names (`flux-webhook`, `agent-swarm-webhook`, `immich`, `vaultwarden`, `router-ssh`), one tunnel, one Access application**
+(ADR-0051, extended by ADR-0062 and ADR-0063). `apps/` and Flux own everything inside the cluster; this root owns everything
 Cloudflare-facing that the repo has a say over, in its own state
 (`terraform/cloudflare/terraform.tfstate`, same R2 bucket as `terraform/`).
 
@@ -184,7 +184,7 @@ used) and 1 rate-limiting rule (unused). Do not plan a sixth.
 
 **The skip set is `public: true`, not the Gate Classes** (ADR-0051 amended this in
 `waf.tf`). While the whole zone was published, "this client cannot answer a browser gate" (the
-`native`/`machine` classes) was the right rule; with three names it is the narrower and more
+`native`/`machine` classes) was the right rule; with an explicit public allowlist it is the narrower and more
 direct statement. `geodata.<zone>` stays on top of the list and is not a tunnel name: it is an
 **R2 custom domain** serving the `geosite.dat`/`geoip.dat` files that the router's `honk` and
 the phone's `mihomo` download. Both are headless — a terminal Managed Challenge is an outage,
@@ -374,10 +374,11 @@ handshake either way.
 ## Verifying
 
 ```bash
+# hand-run plan requires TF_VAR_zone_name, TF_VAR_access_allowed_idp_ids, and CLOUDFLARE_API_TOKEN from SOPS (`mise run tf-cloudflare-apply` injects them)
 PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare plan   # the only WAF record
-terraform -chdir=terraform/cloudflare output public_hosts                  # the allowlist as enforced
-terraform -chdir=terraform/cloudflare output waf_skip_hosts                # the skip as enforced
-terraform -chdir=terraform/cloudflare output mtls_hosts                    # the certificate gate as enforced
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare output public_hosts                  # the allowlist as enforced
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare output waf_skip_hosts                # the skip as enforced
+PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform/cloudflare output mtls_hosts                    # the certificate gate as enforced
 ```
 
 From outside the LAN, an unpublished name (`https://jellyfin.<zone>/`) must be NXDOMAIN while a

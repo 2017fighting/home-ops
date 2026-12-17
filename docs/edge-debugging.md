@@ -55,7 +55,7 @@ origin. Two traps decide *which* hostname you ask:
 
 There is no task for this any more: `mise run enroll-canary` retired with the Egress Gate
 (ADR-0051). It asked the redirect phase whether a PoP resolved `$my_vps`, which mattered while
-an un-enrolled egress was answered with a `302`; with three public names, the list only feeds
+an un-enrolled egress was answered with a `302`; with five public names, the list only feeds
 the zone WAF's `skip` rule (`waf.tf`), so the observable is different — a challenge on a name
 that should be exempt:
 

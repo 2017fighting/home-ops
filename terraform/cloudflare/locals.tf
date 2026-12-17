@@ -46,9 +46,9 @@ locals {
   # THE FIELD, projected once: which owners asked to stay on the internet.
   public_rows = { for name, row in local.all_rows : name => try(row.public, false) }
 
-  # THE ALLOWLIST. Four names today (`flux-webhook`, `router-ssh`, and the two certificate-gated
-  # names ADR-0063 added); a fifth is a row with `public: true`, never an edit here — except
-  # `router-ssh`, which has no row:
+  # THE ALLOWLIST. Five names today (`flux-webhook`, `agent-swarm-webhook`, `router-ssh`, and
+  # the two certificate-gated names ADR-0063 added); a sixth is a row with `public: true`, never
+  # an edit here — except `router-ssh`, which has no row:
   # it is a non-HTTP tunnel origin (CONTEXT.md "Gate Class"), the same exception ADR-0020
   # needed for its Access application, declared once in `extra_public_hosts` below.
   public_hosts = toset(flatten([

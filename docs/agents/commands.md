@@ -71,7 +71,11 @@ Objects that exist in the cluster but are declared nowhere — namespaces, volum
 ```bash
 mise run ns-audit
 mise run pv-audit
+mise run va-audit
 mise run pvc-audit
+mise run image-audit
+mise run spegel-verify
+mise run sizing-audit
 
 # The storage-layer one (#487, ADR-0055): datasets no PV names, and VolumeSnapshotContents
 # naming a dataset that is gone. Reads the live StorageClass list to decide which trees exist,
@@ -420,7 +424,7 @@ curl -s -X PUT -H "Authorization: API-Key provision$<secret>" \
 
 ## The Cloudflare edge
 
-The edge answers differently per PoP, and "differs per PoP" is the easiest wrong conclusion here — it cost two reverts of a working gate on 2026-11-29. Pin the measurement before believing it (the general rule is in the global instructions: confounded probes invent bugs). `docs/edge-debugging.md` is the probes. There is no task to run: `mise run enroll-canary` retired with the Egress Gate (ADR-0051) — with three public names, no redirect rule reads `$my_vps` any more, so the list only decides the WAF skip and a PoP disagreeing about it is a challenge nobody solves, not a 302.
+The edge answers differently per PoP, and "differs per PoP" is the easiest wrong conclusion here — it cost two reverts of a working gate on 2026-11-29. Pin the measurement before believing it (the general rule is in the global instructions: confounded probes invent bugs). `docs/edge-debugging.md` is the probes. There is no task to run: `mise run enroll-canary` retired with the Egress Gate (ADR-0051) — with five public names, no redirect rule reads `$my_vps` any more, so the list only decides the WAF skip and a PoP disagreeing about it is a challenge nobody solves, not a 302.
 
 The ORIGIN's TLS floor is ADR-0056's: TLS 1.3 only, hybrid `X25519MLKEM768`, classical RSA certificate. Two probes answer whether it still holds — run them against the Edge VIP, not a public name, or CoreDNS answers you about the LAN edge and you learn nothing about the tunnel:
 

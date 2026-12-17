@@ -9,7 +9,7 @@ Auto Chinese subtitles for the Jellyfin `JAV` library, via the ChickenRice trans
    - path is under `JAV_ROOT` (`/media/JAV`),
    - `SKIP_TAG` (`中文字幕`) is **not** in the item's Tags **or** Genres,
    - no `<basename>.srt` already sits next to the video.
-3. If it passes, the receiver creates a **serial** GPU `Job` on cp-1 (Tesla P4, `int8`, translation mode `ja→zh`) that writes `<basename>.srt` next to the video on the shared media NFS, then refreshes the Jellyfin item. The Job exits, releasing VRAM back to emby/immich. Concurrency is 1 (one Job at a time), so it never OOMs the shared, time-sliced GPU.
+3. If it passes, the receiver creates a **serial** GPU `Job` on cp-1 (Tesla P4, `int8`, translation mode `ja→zh`) that writes `<basename>.srt` next to the video on the shared media NFS, then refreshes the Jellyfin item. The Job exits, releasing VRAM back to jellyfin/immich. Concurrency is 1 (one Job at a time), so it never OOMs the shared, time-sliced GPU.
 
 ## Bring-up (one-time, manual)
 
@@ -38,20 +38,19 @@ spec:
   template:
     spec:
       restartPolicy: Never
-      nodeSelector: { proxy: "true" }
       containers:
         - name: populate
           image: ghcr.io/2017fighting/autosubs:latest
           command: ["python3", "/app/download_models.py"]
           volumeMounts:
-            - { name: models, mountPath: /models }
+            - { name: models, mountPath: /app/models }
       volumes:
         - name: models
           persistentVolumeClaim: { claimName: autosubs-models }
 EOF
 ```
 
-(Adjust `/app/download_models.py` args so the translate model lands at `/models` root — that's what `MODEL_PATH=/models` points `--model_name_or_path` at.)
+(Adjust `/app/download_models.py` args so the translate model lands at `/app/models` — that's what `MODEL_PATH=/app/models` in `configmap.yaml` points `--model_name_or_path` at.)
 
 ### 3. Jellyfin API key + webhook secret
 

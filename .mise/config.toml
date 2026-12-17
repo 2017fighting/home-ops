@@ -156,8 +156,7 @@ run = "uv run --quiet --locked scripts/domain-scan.py"
 # same first-run cost every `uv run` row already pays (a warm cache answers in 1ms).
 #
 # `mise run validate:checks` is the whole list by hand; each stage also runs alone, and
-# the two historic names (`mise run audit-test`, `mise run watchdog-test`) survive as
-# aliases so nothing anyone types changes.
+# the historic alias (`mise run audit-test`) survives so nothing anyone types changes.
 [tasks."validate:checks"]
 description = "Every check the validation pass runs, in the order it must run them"
 depends = [
@@ -259,7 +258,7 @@ run = "uv run --quiet --locked scripts/tests/test_publicsurface.py"
 [tasks."validate:test-gateclass"]
 # The Gate Class Table's contract (scripts/gateclass.py, #412) and Host Class index
 # (scripts/hostclass.py, #441): the four rows and their verdicts, and the REAL
-# configmap as the anti-vacuous control through `gatemodel.read_authelia`.
+# configmap as the anti-vacuous control through `gatemodel.read_opa_hosts`.
 #
 # Its own suite rather than more lint cases, exactly as the two model suites above are: a
 # case here names a ROW of the table or a HOSTNAME, so a failure lands in the table or
@@ -274,7 +273,7 @@ description = "Contract tests for the Gate Class table and Host Class index (off
 run = "uv run --quiet --locked scripts/tests/test_gateclass.py"
 
 [tasks."validate:test-gatemodel"]
-description = "Contract tests for the Gate and Authelia policy model (offline)"
+description = "Contract tests for the Gate and OPA policy model (offline)"
 run = "uv run --quiet --locked scripts/tests/test_gatemodel.py"
 
 [tasks."validate:test-rowschemamodel"]

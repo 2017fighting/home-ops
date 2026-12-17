@@ -16,7 +16,7 @@ We provision per-app ZFS datasets (fenio/k8s-truenas) for each app's config / db
 
 ## Amendment (2026-07-09)
 
-**Tool realized as the iX official `truenas-csi` driver (`csi.truenas.io`), not the `fenio/k8s-truenas` guide.** On review, "fenio/k8s-truenas" is a recipe for installing democratic-csi (REST API), not a driver itself. The operator upgraded TrueNAS to 25.10.4, enabling the WebSocket `/api/current` drivers. The official `truenas-csi` was chosen over democratic-csi and `fenio/tns-csi` because it is upstream-supported and survives the REST-API removal in TrueNAS 26 — democratic-csi's known cliff. The hybrid _model_ is unchanged: per-app datasets under one parent (`nova/k8s/<pvc>`) for backup-selectable isolation, plus a static NFS PV for the `nova/data/media` hardlink substrate. See [storage-foundation design](../superpowers/specs/2026-07-09-storage-foundation-design.md).
+**Tool realized as the iX official `truenas-csi` driver (`csi.truenas.io`), not the `fenio/k8s-truenas` guide.** On review, "fenio/k8s-truenas" is a recipe for installing democratic-csi (REST API), not a driver itself. The operator upgraded TrueNAS to 25.10.4, enabling the WebSocket `/api/current` drivers. The official `truenas-csi` was chosen over democratic-csi and `fenio/tns-csi` because it is upstream-supported and survives the REST-API removal in TrueNAS 26 — democratic-csi's known cliff. The hybrid _model_ is unchanged: per-app datasets under one parent (`nova/k8s/<pvc>`) for backup-selectable isolation, plus a static NFS PV for the `nova/data/media` hardlink substrate (from the deleted 2026-07-09 storage-foundation design, retired in ADR-0087).
 
 ## Amendment (2026-11-03)
 

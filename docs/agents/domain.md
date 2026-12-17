@@ -22,7 +22,7 @@ This is a **single-context** repo:
 │   ├── agents/                 ← this skill-set's per-repo config
 │   └── *.md                    ← single-topic runbooks (gpu, hypervisor, storage snapshots,
 │                                  talos/k8s upgrades)
-├── apps/<namespace>/           ← self-hosted apps, one dir per app
+├── apps/<app>/                 ← self-hosted apps, one dir per app
 ├── infrastructure/<component>/ ← cluster infra, one dir per component
 ├── clusters/<name>/            ← Flux root sync + App Registry + infra pivot
 └── terraform/                  ← PVE + Talos provisioning

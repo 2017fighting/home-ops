@@ -13,7 +13,7 @@ The gate a pull request has to pass here, and the same policy the swarm's agents
 
 ## Before merge
 
-- **Validate green on the PR head commit.** Merging over a red check is how `main` stayed red for 18 hours on 2026-12-07: #568 merged with a failing check and every Renovate automerge branch behind it stalled. A red `main` comes before any other merge. Nothing pushes that red-main alert today — it was ntfy's, and ADR-0074 retires ntfy until bark lands.
+- **Validate green on the PR head commit.** Merging over a red check is how `main` stayed red for 18 hours on 2026-12-07: #568 merged with a failing check and every Renovate automerge branch behind it stalled. A red `main` comes before any other merge. Nothing pushes that red-main alert today — it was ntfy's, and ADR-0074 retires ntfy until #662 wires a Slack webhook.
 - **Every check that applies to the diff ran on the pushed head**, and the PR body says so. Re-run `validate.sh` after any push that changes a manifest.
 - **At least one human approval on the head commit.** An agent approval does not merge.
 - **One logical change.** A bundled unrelated fix goes back to the author.
@@ -26,7 +26,7 @@ GitHub's auto-merge is off for this repo (`platformAutomerge: false`), and the o
 ## Reviewing
 
 - Start from `CLAUDE.md`, then `CONTEXT.md` for the terms the diff uses. A diff that invents a term, or contradicts an ADR in `docs/adr/`, is a spec finding and not a style one.
-- Check reachability, not presence. Flux renders a manifest only when it sits under a plain root `apps/<namespace>/`, or is a row in `clusters/home/app-registry.yaml` (or `hardlink-substrate.yaml` for the shared media mount). A correct file in the wrong place blocks.
+- Check reachability, not presence. Flux renders a manifest only when it sits under a plain root `apps/<app>/`, or is a row in `clusters/home/app-registry.yaml` (or `hardlink-substrate.yaml` for the shared media mount). A correct file in the wrong place blocks.
 - Every measurement, date and ADR number the diff adds must trace to the command or ADR that produced it. A body claiming "validated" without the output counts as unvalidated.
 - Secrets are the highest-risk surface. An app reads the reflector-mirrored `<app>-role-password` Secret and never copies the cnpg password into an app-local SOPS file (Role-Password Mirror, `CONTEXT.md`).
 - Shape: `scripts/lint.py` check 20 enforces top-level and `metadata` key order. Per-kind field order is modelled by no check, so mirror a neighbouring file in the same directory; yamllint enforces the leading `---`.

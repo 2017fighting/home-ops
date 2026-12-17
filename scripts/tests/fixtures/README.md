@@ -176,7 +176,7 @@ the "clean" case into a finding and the test failure will look like a real bug.
 `stderr` — for the two cases the shared contract runs. They were captured from the CLIs as they
 stood BEFORE #450 (the refactor that moved the report into `audit_common`), so the family's
 `test_the_recorded_clean_and_finding_output_is_unchanged` is a real before/after: same verdicts,
-same bytes, one protocol instead of seven. Seven programmes are recorded, one directory each;
+same bytes, one protocol instead of seven. Six programmes are recorded, one directory each;
 `render-namespace-check`'s went with the member in #477 — its subject was a directory of renders,
 which the build-root renderer now judges as it produces them.
 

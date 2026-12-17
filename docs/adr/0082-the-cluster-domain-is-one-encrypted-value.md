@@ -1,6 +1,6 @@
 # The Cluster Domain is one encrypted value: the zone leaves the repository
 
-Status: Proposed (2026-12-14). Amends nothing; it changes WHERE a value lives, not what the
+Status: Accepted (2026-12-14). Amends nothing; it changes WHERE a value lives, not what the
 cluster does. It reads [ADR-0051](0051-public-edge-is-an-allowlist.md) for the public surface
 (whose allowlist is derived from the route hostnames this ADR rewrites), ADR-0011 for the gate
 that carries Terraform's values, [ADR-0054](0054-post-quantum-sops-recipient.md) for the one age
