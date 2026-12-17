@@ -429,7 +429,7 @@ class RowSchemaContractTest(unittest.TestCase):
         diags = rowschemamodel.diagnose(
             self._rosters(
                 reg_rows=[
-                    {"name": "rauthy", "path": "apps/rauthy", "edge": "native", "public": True},
+                    {"name": "voidauth", "path": "apps/voidauth", "edge": "native", "public": True},
                     {"name": "sso_app", "path": "apps/sso_app", "edge": "sso", "public": True},
                     {"name": "priv_pref", "path": "apps/priv_pref", "edge": "sso", "preferred": True},
                     {"name": "no_route", "path": "apps/no_route", "edge": "native", "public": True},
@@ -438,12 +438,12 @@ class RowSchemaContractTest(unittest.TestCase):
                     {"name": "ok_pub", "path": "apps/ok_pub", "edge": "native", "public": True, "preferred": True},
                 ]
             ),
-            hosts_of=lambda n: ("ok.example.com",) if n in ("rauthy", "sso_app", "str_pref", "ok_pub") else (),
+            hosts_of=lambda n: ("ok.example.com",) if n in ("voidauth", "sso_app", "str_pref", "ok_pub") else (),
             external_readers=GREEN_EXTERNAL,
         )
         msgs_by_row = [(label, msg) for label, msg in diags]
         joined = "\n".join(msg for _, msg in msgs_by_row)
-        self.assertIn("row 'rauthy' declares public: true on `rauthy`", joined)
+        self.assertIn("row 'voidauth' declares public: true on `voidauth`", joined)
         self.assertIn("row 'sso_app' declares public: true on edge: 'sso'", joined)
         self.assertIn("row 'priv_pref' declares `preferred` without `public: true`", joined)
         self.assertIn("row 'no_route' declares public: true but no route hostname derives from it", joined)

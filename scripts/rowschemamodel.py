@@ -308,7 +308,7 @@ def _deps_field(schema: RowSchema, field: str, value: object) -> RowProblems:
 
 
 # A bare directory group name, as the OIDC `groups` claim carries it: no `*`, no wildcard, no
-# DN, no `cn=` — the string Rauthy writes into the token (CONTEXT.md "User Directory").
+# DN, no `cn=` — the string VoidAuth writes into the token (CONTEXT.md "User Directory").
 GATE_GROUP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -318,7 +318,7 @@ def _gate_groups_field(schema: RowSchema, field: str, value: object) -> RowProbl
         return [
             (
                 schema.label,
-                f"declares {field}: {value!r} — expected a NON-EMPTY list of bare Rauthy group "
+                f"declares {field}: {value!r} — expected a NON-EMPTY list of bare VoidAuth group "
                 f"names (`gateGroups: [admins]`). An empty or absent list IS the hole this "
                 f"field closes: the gate then asks for a signed token and admits every account "
                 f"that can sign in, including a self-registered one that never joined a group "
@@ -333,7 +333,7 @@ def _gate_groups_field(schema: RowSchema, field: str, value: object) -> RowProbl
                     schema.label,
                     f"declares {field} entry {group!r} — expected a bare group name as the "
                     f"directory spells it (`friends`, `GrafanaAdmin`), which is the string "
-                    f"Rauthy puts in the ID token's `groups` claim (CONTEXT.md 'User "
+                    f"VoidAuth puts in the ID token's `groups` claim (CONTEXT.md 'User "
                     f"Directory'), not a DN and not `cn=`. `*` and any wildcard are refused: "
                     f"'every account' is the state this field replaced, and a name no account "
                     f"holds denies rather than admits",
@@ -454,7 +454,7 @@ ROW_FIELDS: dict[str, RowField] = {
         "reproduces it is `admins`, the operator's group, because `user:zhao` was the whole "
         "of that admission (`group:friends` was a template nothing instantiated) — and its "
         "absence was a hole: the gate asked only for a signed token, so a self-registered "
-        "account in no group (Rauthy's `[user_registration] enable = true`) reached every "
+        "account in no group (a signup is a login — ADR-0091 D5) reached every "
         "gated name by signing up. It renders NOTHING in Kubernetes — the ProxyAuth row's "
         "`groups` live in VoidAuth's database (ADR-0091 D3), which lint cannot read, and the "
         "runbook holds the table",
@@ -543,9 +543,7 @@ SCHEMAS = (
 )
 
 # Public names that must never carry `public: true` because they serve the IdP before any session.
-# `rauthy` stays until its retire PR (ADR-0091): the check is a name set, not a lookup of
-# "which row is the IdP", so a retired name in it is harmless and a missing one is not.
-PROTECTED_PUBLIC_NAMES = ("rauthy", "voidauth")
+PROTECTED_PUBLIC_NAMES = ("voidauth",)
 
 
 def undescribed_kind(

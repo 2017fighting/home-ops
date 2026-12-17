@@ -231,13 +231,14 @@ spec:
         login: true
         passwordSecret:
           name: jellyfin-role-password
-      # ADR-0084: Rauthy's directory database. `login: true` because Rauthy runs its own
-      # migrations on first start; the password comes from the mirrored Secret, never from
-      # an app-local copy (Role-Password Mirror).
+      # NO rauthy login: the directory it served was retired 2026-12-18 (ADR-0091) with
+      # VoidAuth in its place. Its managed role goes through `ensure: absent` — a bare row
+      # deletion does NOT drop a login (CNPG reconciles the names it is given and ignores
+      # everything else; measured after #714 with lldap), and the Database CR is deleted first
+      # so the role owns nothing by the time CNPG drops it. The row is deleted once `pg_roles`
+      # no longer lists it.
       - name: rauthy
-        login: true
-        passwordSecret:
-          name: rauthy-role-password
+        ensure: absent
       # ADR-0091: VoidAuth's directory database, replacing Rauthy's row above (which stays
       # until the retire PR). `login: true` because VoidAuth runs its own knex migrations on
       # first start; the password comes from the mirrored Secret (Role-Password Mirror).

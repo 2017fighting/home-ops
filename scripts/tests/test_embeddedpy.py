@@ -374,7 +374,6 @@ class RealTree(unittest.TestCase):
                 ("apps/qbittorrent/configmap.yaml:data.init_conf.py", "apps/qbittorrent/init_conf.py"),
                 ("apps/qbittorrent/configmap.yaml:data.announce.py", "apps/qbittorrent/announce.py"),
                 ("apps/qbittorrent/configmap.yaml:data.warm.py", "apps/qbittorrent/warm.py"),
-                ("apps/rauthy-pam-sync/configmap.yaml:data.sync.py", "apps/rauthy-pam-sync/sync.py"),
                 (
                     "infrastructure/database/cnpg-reaper/configmap.yaml:data.reaper.py",
                     "infrastructure/database/cnpg-reaper/reaper.py",

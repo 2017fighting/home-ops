@@ -15,7 +15,7 @@
 #
 # The issuer is APP_URL itself — `https://auth.<zone>`, no path and no trailing slash
 # (Rauthy's was `https://idm.<zone>/auth/v1/`). That is the exact `iss` every token
-# carries from PR2 on, and the string each OIDC client's issuer config names.
+# carries, and the string each OIDC client's issuer config names.
 apiVersion: v1
 kind: ConfigMap
 metadata:

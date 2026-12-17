@@ -55,7 +55,7 @@ apart gives bytes read, syscalls and CPU ticks without touching the filesystem �
 
 ## ConfigMap programs
 
-The `.py` programs the cluster mounts — egress canary, hath proxy, qbittorrent's three, rauthy-pam-sync, cnpg-reaper — are source files beside their ConfigMap manifest; the `data.<name>.py` block is generated from them (ADR-0090). Edit the `.py`, then regenerate; `validate:embeddedpy` is the drift check.
+The `.py` programs the cluster mounts — egress canary, hath proxy, qbittorrent's three, cnpg-reaper — are source files beside their ConfigMap manifest; the `data.<name>.py` block is generated from them (ADR-0090). Edit the `.py`, then regenerate; `validate:embeddedpy` is the drift check.
 
 ```bash
 uv run scripts/embeddedpy.py --write   # regenerate every data.<key>.py block from its sibling .py

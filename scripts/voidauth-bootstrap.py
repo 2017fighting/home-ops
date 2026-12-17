@@ -5,7 +5,7 @@ admin UI writes rows, and nothing in git says what the rows should be. This is t
 declaration of the GROUPS and OIDC CLIENTS the cluster depends on, applied idempotently through
 VoidAuth's admin API, so the next directory migration is one command rather than thirty clicks.
 
-WHAT IT DOES NOT DECLARE: the ProxyAuth Domains (the gate's table, PR3) — those name hostnames
+WHAT IT DOES NOT DECLARE: the ProxyAuth Domains (the gate's table) — those name hostnames
 that change with the registry, and the runbook states them; and users — a password never enters
 git, so `zhao` is invited by hand (docs/agents/commands.md).
 

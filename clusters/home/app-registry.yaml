@@ -318,26 +318,6 @@ spec:
         - name: qbittorrent
         - name: reflector
         - name: edge
-    - name: rauthy
-      path: apps/rauthy
-      # `sso`: the directory and OIDC provider itself (ADR-0084), so the gate cannot sit in front
-      # of it — a gate that asks Rauthy to authenticate the request Rauthy is meant to answer is a
-      # loop. Its own login is the boundary; `admin_force_mfa` is false (ADR-0084 D4 amendment,
-      # 2026-12-17) — MFA is forced only on the `edge` client (the four `gated` rows below).
-      # Not `public:` (ADR-0051): the signup page is a tailnet surface.
-      edge: sso
-      deps:
-        - name: infra-database-cluster
-        - name: reflector
-        - name: edge
-    - name: rauthy-pam-sync
-      path: apps/rauthy-pam-sync
-      # A CronJob, not a surface: no HTTPRoute, so no `edge:` (the field is required only
-      # on a route-bearing row) and nothing on the gate. It creates the PAM account that
-      # Rauthy's LDAPS directory needs before a user exists for Jellyfin — Rauthy's OIDC
-      # side does not need it, which is why this gap is easy to miss (ADR-0084).
-      deps:
-        - name: rauthy
     - name: speedtest
       path: apps/speedtest
       # `sso` (no in-cluster auth): a no-auth utility surface, nothing left to gate
@@ -379,9 +359,8 @@ spec:
       # `sso`: the directory and OIDC provider itself (ADR-0091), so the gate cannot sit in
       # front of it — a gate that asks the identity store to authenticate the request it
       # is meant to answer is a loop. Its own login is the boundary. Not `public:` (ADR-0051):
-      # the signup page is a tailnet surface. Deployed EMPTY in this PR; PR2 re-points every
-      # OIDC client at it and PR3 makes its ProxyAuth endpoint the gate, after which the
-      # `rauthy` row retires.
+      # the signup page is a tailnet surface. The issuer since 2026-12-18 and the gate's
+      # authorizer (ProxyAuth); Rauthy retired the same day.
       edge: sso
       deps:
         - name: infra-database-cluster

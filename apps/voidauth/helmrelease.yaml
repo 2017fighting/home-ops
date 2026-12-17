@@ -1,16 +1,15 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
 # VoidAuth — the cluster's user directory and OIDC provider (ADR-0091), replacing Rauthy
-# (ADR-0084). It is deployed here EMPTY and does nothing until PR2 re-points every OIDC
-# client, the apiserver and the Jellyfin plugin at it; until that merge Rauthy is still
-# the directory, and this pod is a second one with no users.
+# (ADR-0084), which retired 2026-12-18. Every OIDC client, the apiserver, the Jellyfin LDAP
+# plugin and the four gated routes point here.
 #
-# WHY IT EXISTS: two things about Rauthy were patches rather than features — its LDAPS
-# directory lists only users with a PAM account (apps/rauthy-pam-sync existed to create
+# WHY IT REPLACED RAUTHY: two things about Rauthy were patches rather than features — its
+# LDAPS directory listed only users with a PAM account (rauthy-pam-sync existed to create
 # them), and its gate needed a dedicated `edge` OIDC client plus OPA to verify tokens.
 # VoidAuth's LDAP has no PAM layer (every user binds), and its ProxyAuth endpoint
-# (/api/authz/forward-auth) does the gate's access control itself — so PR3 retires OPA,
-# the `edge` client and the four per-route SecurityPolicies.
+# (/api/authz/forward-auth) does the gate's access control itself — OPA, the `edge` client
+# and the four `gate-oidc` SecurityPolicies retired with Rauthy.
 #
 # Shape:
 # - Plain HTTP on 3000 behind the edge (the edge terminates TLS). `TRUSTED_PROXIES` is
