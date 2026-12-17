@@ -1,11 +1,12 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# Two facts about the H@H node, in the two places they are visible:
+# One fact about the H@H node, in the place it is visible:
 #
-#   HathLowConnections — the tracker is sending it less than it should. The client is up and
-#                        reachable but underused.
-#   HathHaltedByPunch  — the client took itself out of rotation because its punch yields no
-#                        mapping (ADR-0045). Not a shortage of traffic: an absence of it.
+#   HathHaltedByPunch — the client took itself out of rotation because its punch yields no
+#                       mapping (ADR-0045). Not a shortage of traffic: an absence of it.
+#
+# HathLowConnections was removed on request: connection count fluctuates between 1 and 8
+# within minutes on a healthy node, so the alert was persistent noise, not a signal.
 #
 # If hath goes down entirely, the metrics simply disappear — no separate down-alert needed,
 # and no absence rule either (an `absent()` would fire on every roll of the pod).
@@ -22,14 +23,6 @@ spec:
   groups:
     - name: hath
       rules:
-        - alert: HathLowConnections
-          expr: hath_connections < 2
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: "hath has fewer than 5 active connections"
-            description: "hath ({{ $labels.instance }}) has fewer than 5 active connections for 5m — the H@H node may not be serving enough traffic."
         # THE HALF THE PUNCH ALERTS CANNOT SEE (ADR-0045). `PunchNoHeartbeat` and
         # `PunchAgentReportsDown` (infrastructure/punch/vmrule.yaml) report the CAUSE — the
         # punch is down — and they are the right rules to read first. This one reports the
