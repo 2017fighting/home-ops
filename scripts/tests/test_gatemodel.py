@@ -91,10 +91,25 @@ def _green_epp() -> dict:
                         "path": gatemodel.PATCH_PATH_FMT.format(index=0),
                         "value": [
                             {"key": "x-forwarded-host", "value": "%REQ(HOST)%"},
-                            {"key": "x-forwarded-uri", "value": "%REQ(X-ENVOY-ORIGINAL-PATH?)%"},
+                            {"key": "x-forwarded-uri", "value": "%REQ(:PATH)%"},
                         ],
                     },
-                }
+                },
+                {
+                    "name": gatemodel.PATCH_LISTENER,
+                    "operation": {
+                        "op": "remove",
+                        "path": gatemodel.PATCH_SERVICE_FMT.format(index=0) + "/path_prefix",
+                    },
+                },
+                {
+                    "name": gatemodel.PATCH_LISTENER,
+                    "operation": {
+                        "op": "add",
+                        "path": gatemodel.PATCH_SERVICE_FMT.format(index=0) + "/path_override",
+                        "value": "/api/authz/forward-auth",
+                    },
+                },
             ],
         },
     }
@@ -320,6 +335,24 @@ class GateModelTest(unittest.TestCase):
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("headers_to_add carries ['x-forwarded-proto']", msgs[0])
 
+        no_remove = _green_epp()
+        no_remove["spec"]["jsonPatches"] = [
+            p_ for p_ in no_remove["spec"]["jsonPatches"]
+            if not (p_["operation"]["op"] == "remove")
+        ]
+        msgs = gatemodel.diagnose_forwarded_headers_patch(no_remove)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("no remove patch for", msgs[0])
+
+        no_override = _green_epp()
+        no_override["spec"]["jsonPatches"] = [
+            p_ for p_ in no_override["spec"]["jsonPatches"]
+            if not (p_["operation"]["op"] == "add" and p_["operation"]["path"].endswith("/path_override"))
+        ]
+        msgs = gatemodel.diagnose_forwarded_headers_patch(no_override)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("path_override", msgs[0])
+
         self.assertEqual(gatemodel.diagnose_forwarded_headers_patch(_green_epp()), ())
 
     def test_the_gate_is_per_gated_route(self):
@@ -353,8 +386,11 @@ class GateModelTest(unittest.TestCase):
         # the patch must carry one entry per gated filter: with 2 gated apps index 1 is required
         epp = _green_epp()
         msgs = gatemodel.diagnose_forwarded_headers_patch(epp, gated_count=2)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("filter index 1", msgs[0])
+        self.assertEqual(len(msgs), 3, msgs)
+        joined = "\n".join(msgs)
+        self.assertIn("filter index 1", joined)
+        self.assertIn("headers_to_add", joined)
+        self.assertIn("path_override", joined)
 
     def test_the_patch_switch_must_be_on(self):
         off = gatemodel.diagnose_patch_switch(

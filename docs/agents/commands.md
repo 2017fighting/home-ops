@@ -433,10 +433,10 @@ curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
 #   [4] envoy.filters.http.router
 # and the headers really are on each of them (the first shown):
 curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
-  | jq -c '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters[0].typed_config.http_service.authorization_request.headers_to_add'
+  | jq -c '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters[0].typed_config.http_service | {path_override, headers_to_add: .authorization_request.headers_to_add}'
 ```
 
-A gated name answering **400** from `auth.<zone>` is the two headers not arriving: a `name`
+A gated name answering **404** on every path but `/` is `path_prefix` back: Envoy appends the request path to it, and VoidAuth answers only `/api/authz/forward-auth`; the EPP's `path_override` patch is what fixes it. A gated name answering **400** from `auth.<zone>` is the two headers not arriving: a `name`
 instead of `key` in the patch value (Envoy fails the xDS unmarshal and rejects the whole
 listener — every route 400), the switch (`enableEnvoyPatchPolicy` on the EnvoyGateway config),
 or the index (the chain above). A **forbidden?reason=proxyauth_domain_no_match** on a gated name

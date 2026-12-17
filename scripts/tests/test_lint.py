@@ -440,7 +440,16 @@ SPINE: dict[str, str] = {
                   - key: x-forwarded-host
                     value: "%REQ(HOST)%"
                   - key: x-forwarded-uri
-                    value: "%REQ(X-ENVOY-ORIGINAL-PATH?)%"
+                    value: "%REQ(:PATH)%"
+            - name: networking/edge/websecure
+              operation:
+                op: remove
+                path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/path_prefix
+            - name: networking/edge/websecure
+              operation:
+                op: add
+                path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/path_override
+                value: /api/authz/forward-auth
         """,
     # The cluster-wide switch EnvoyPatchPolicy needs (ADR-0091 D4).
     "infrastructure/envoy-gateway/helmrelease.yaml": """\

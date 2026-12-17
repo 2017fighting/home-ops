@@ -531,7 +531,10 @@ def diagnose_ext_auth_source(
 # supplied by an EnvoyPatchPolicy through `http_service.authorization_request.headers_to_add`.
 FORWARDED_HEADERS = {
     "x-forwarded-host": "%REQ(HOST)%",
-    "x-forwarded-uri": "%REQ(X-ENVOY-ORIGINAL-PATH?)%",
+    # The ORIGINAL request path. Not X-ENVOY-ORIGINAL-PATH — that header exists only when
+    # something rewrites the path, and nothing does; measured 2026-12-18, it came back empty
+    # and VoidAuth built proxyauth_url as the bare origin.
+    "x-forwarded-uri": "%REQ(:PATH)%",
 }
 # The slot the patch writes to. Envoy Gateway renders each SecurityPolicy's ext_authz as its
 # own HTTP filter under the listener's connection manager in NAME order, so with exactly one
@@ -540,10 +543,10 @@ FORWARDED_HEADERS = {
 PATCH_LISTENER = "networking/edge/websecure"
 # One EnvoyPatchPolicy patch per ext_authz filter, at index i: the gate is the four gated apps'
 # route-scoped SecurityPolicies (ADR-0091 D3 amended), sorted by name to indices 0..3.
-PATCH_PATH_FMT = (
-    "/filter_chains/0/filters/0/typed_config/http_filters/{index}/typed_config/"
-    "http_service/authorization_request/headers_to_add"
+PATCH_SERVICE_FMT = (
+    "/filter_chains/0/filters/0/typed_config/http_filters/{index}/typed_config/http_service"
 )
+PATCH_PATH_FMT = PATCH_SERVICE_FMT + "/authorization_request/headers_to_add"
 
 
 def _patch_identity(epp_file: str, epp: object) -> list[str]:
@@ -601,14 +604,30 @@ def _patch_operation(epp_file: str, spec: dict, gated_count: int) -> list[str]:
     rows, errs = yamlshape.items(patches, "jsonPatches", dict)
     if errs:
         return [err.format(epp_file, "a patch that is not a mapping adds nothing") for err in errs]
-    ops_by_path = {
-        op.get("path"): op
+    ops_by_key = {
+        (op.get("op"), op.get("path")): op
         for _, patch in rows
         if patch.get("name") == PATCH_LISTENER
         for op in [patch.get("operation")]
         if isinstance(op, Mapping)
     }
+    ops_by_path = {path_: op for (_, path_), op in ops_by_key.items()}
     for index in range(gated_count):
+        service = PATCH_SERVICE_FMT.format(index=index)
+        if ("remove", service + "/path_prefix") not in ops_by_key:
+            out.append(
+                f"{epp_file}: no remove patch for {service + '/path_prefix'!r} (filter index "
+                f"{index}) — Envoy's HTTP ext_authz APPENDS the request path to path_prefix, so "
+                f"/rest/noop reaches VoidAuth as /api/authz/forward-auth/rest/noop and Express "
+                f"answers 404 for every path but / (measured 2026-12-18)"
+            )
+        path_override = ops_by_key.get(("add", service + "/path_override"))
+        if path_override is None or path_override.get("value") != VOIDAUTH_PATH:
+            out.append(
+                f"{epp_file}: filter index {index} needs add {service + '/path_override'!r} = "
+                f"{VOIDAUTH_PATH!r} — with path_prefix removed the auth request must land on the "
+                f"one route; the original path travels in x-forwarded-uri"
+            )
         want_path = PATCH_PATH_FMT.format(index=index)
         op = ops_by_path.get(want_path)
         if op is None:

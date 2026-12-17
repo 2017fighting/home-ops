@@ -115,7 +115,7 @@ ext_authz filter's `http_service.authorization_request.headers_to_add`:
 
 ```
 x-forwarded-host: %REQ(HOST)%
-x-forwarded-uri:  %REQ(X-ENVOY-ORIGINAL-PATH?)%
+x-forwarded-uri:  %REQ(:PATH)%   (was %REQ(X-ENVOY-ORIGINAL-PATH?)% — see the amendment)
 ```
 
 written by `op: add` at `/filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/
@@ -241,6 +241,17 @@ shape `gate-oidc` had under ADR-0085 minus the oidc block:
   dark with nothing red.
 - The Gate Class vocabulary is unchanged: `gated` is the row that carries the policy; `sso`,
   `native` and `machine` carry none.
+
+**Amendment (2026-12-18, second) — the auth path and the original path.** Two more things the
+first cut of D4 got wrong, both measured the same day. Envoy's HTTP ext_authz **appends** the
+request path to `path_prefix`, so a request to `/rest/noop` arrived at VoidAuth as
+`/api/authz/forward-auth/rest/noop` and Express answered **404 for every path but `/`**; the
+EnvoyPatchPolicy now also removes `path_prefix` and sets `path_override: /api/authz/forward-auth`
+on each of the four filters, so the auth request always lands on the one route. And the
+original path travels in `x-forwarded-uri` as **`%REQ(:PATH)%`**, not
+`%REQ(X-ENVOY-ORIGINAL-PATH?)%` — that header is set only when something rewrites the path,
+and nothing does; it came back empty, and VoidAuth built `proxyauth_url` as the bare origin,
+losing the destination path across the login. Check 4c asserts both.
 
 Two things recorded because the code cannot: the proxy_auth table is the gate's only record of
 which names are asked (a `synthhing.<zone>/*` typo made syncthing answer forbidden with
