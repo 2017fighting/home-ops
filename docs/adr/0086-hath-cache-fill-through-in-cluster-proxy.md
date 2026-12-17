@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-12-16). Relates to **ADR-0025** (egress identity from the CNI) and
 **ADR-0032** (one direct-pool address per node): the direct label still gates the RPC channel, and
-this ADR records the one flow that label cannot carry.
+this ADR records the one flow that label cannot carry. Amended by [ADR-0090](0090-configmap-python-blocks-are-generated-from-py-sources.md) (2026-12-17): the proxy's source is `apps/hath/proxy.py` and its ConfigMap block is generated from it; the in-cluster stdlib runtime is unchanged.
 
 ## The problem
 
@@ -33,10 +33,11 @@ register the VPS IP.
 
 **A small in-cluster HTTP forward proxy, and `--proxy` on the hath client.**
 
-- `apps/hath/helmrelease.yaml` gains a second controller, `egress-proxy`: an inline stdlib-only
-  Python forward proxy (`apps/hath/egress-proxy-configmap.yaml`, `library/python:3.15-alpine`, same
-  pattern as `egress-canary`), a ClusterIP Service `hath-egress-proxy:3128`, and a source allowlist
-  of the pod CIDR.
+- `apps/hath/helmrelease.yaml` gains a second controller, `egress-proxy`: a stdlib-only Python
+  forward proxy (source `apps/hath/proxy.py`; its `apps/hath/egress-proxy-configmap.yaml` block is
+  generated from it by `scripts/embeddedpy.py --write` — [ADR-0090](0090-configmap-python-blocks-are-generated-from-py-sources.md);
+  `library/python:3.15-alpine`, same pattern as `egress-canary`), a ClusterIP Service
+  `hath-egress-proxy:3128`, and a source allowlist of the pod CIDR.
 - **It deliberately carries no `home-ops.internal/egress` label.** Its egress is masqueraded to the
   node address, matches no direct rule, and falls to honk's fallback (`节点选择`) — the proxied
   path. The direct label moves from `defaultPodOptions` to the `main` controller's pod only.

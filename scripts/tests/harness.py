@@ -17,8 +17,8 @@ SAME helper as in other suites — copied, with the reasoning restated each time
      distro terraform, and the case then failed with "expected refusal, got 0", a red gate that said
      nothing about the code under test (#406). Naming the tools makes the claim true by construction,
      on a laptop and in CI alike.
-  3. the ConfigMap python loaders — those went to `scripts/embeddedpy.py` instead of here, because
-     the ruff gate needed the same extraction (`validate:ruff` lints what these suites exercise).
+  3. the shipped-program loaders — one `load_shipped_module()` for the `.py` programs the
+     cluster mounts, kept here so each suite's five-line exec copy does not drift from the others.
 
 WHY A FAILURE AND NOT A SKIP when a system tool is missing: a machine without `bash`, `dirname` or a
 python cannot run the thing under test at all, so there is nothing to skip TO — the suite says which
@@ -40,9 +40,11 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import types
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
 SCRIPTS_DIR = TESTS_DIR.parent
+REPO = SCRIPTS_DIR.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -153,6 +155,20 @@ def non_docstring_strings(path: pathlib.Path | str) -> list[str]:
         for node in ast.walk(tree)
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_ids
     ]
+
+
+def shipped_source(rel: str) -> str:
+    """Text of a `.py` program that ships to the cluster (the repo file at `rel`)."""
+    return (REPO / rel).read_text(encoding="utf-8")
+
+
+def load_shipped_module(name: str, rel: str) -> types.ModuleType:
+    """Exec the shipped program at `rel` as a fresh module, `__file__` naming its repo path."""
+    source = shipped_source(rel)
+    mod = types.ModuleType(name)
+    mod.__file__ = rel
+    exec(compile(source, rel, "exec"), mod.__dict__)
+    return mod
 
 
 def system_path(directory: pathlib.Path | str, tools: tuple[str, ...] = SYSTEM_TOOLS) -> pathlib.Path:

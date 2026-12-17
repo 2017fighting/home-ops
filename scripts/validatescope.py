@@ -35,11 +35,12 @@ import reporead  # noqa: E402
 REPO = SCRIPTS_DIR.parent
 
 # Stages in `validate:checks` that judge the repository tree (manifests, generated zone
-# list, and the code embedded in ConfigMaps — its Python under ruff, its YAML parsed on its
-# own) rather than the scripts/tooling alone.
+# list, the ConfigMap python blocks and their `.py` sources, the YAML embedded in ConfigMaps
+# parsed on its own) rather than the scripts/tooling alone.
 TREE_STAGES: tuple[str, ...] = (
     "validate:lint",
     "validate:lancache-zones",
+    "validate:embeddedpy",
     "validate:ruff",
     "validate:embeddedyaml",
 )

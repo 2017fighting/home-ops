@@ -1,5 +1,6 @@
-"""Contract tests for `init_conf.py` extracted from `apps/qbittorrent/configmap.yaml`.
+"""Contract tests for the qBittorrent init program `apps/qbittorrent/init_conf.py`.
 
+The program ships as a `.py` source file and the pod mounts its generated ConfigMap block.
 `init_conf.py` runs in the `check` initContainer before `qbittorrent-nox` boots: fixing
 `Session\\Port=6881`, KEEPING `Session\\AnnouncePort` (the applied public port, #742 — deleting
 it made every pod start re-announce the whole session), keeping a `.pre-init.bak`,
@@ -21,16 +22,15 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import embeddedpy  # noqa: E402
+from harness import load_shipped_module, shipped_source  # noqa: E402
 
-# The location, not the parse: one extraction for the suites and the ruff gate (#477).
-CONFIGMAP = "apps/qbittorrent/configmap.yaml"
-INIT_CONF_PY = embeddedpy.source(CONFIGMAP, "init_conf.py")
+PROGRAM = "apps/qbittorrent/init_conf.py"
+INIT_CONF_PY = shipped_source(PROGRAM)
 
 
 def load_init_module():
     """`init_conf.py` as a fresh module object — a new one per case, so no state survives."""
-    return embeddedpy.module("init_conf", CONFIGMAP, "init_conf.py")
+    return load_shipped_module("init_conf", PROGRAM)
 
 
 class QbtInitConfTest(unittest.TestCase):

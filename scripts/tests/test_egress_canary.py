@@ -1,8 +1,7 @@
-"""Contract tests for the egress canary extracted from its ConfigMap.
+"""Contract tests for the egress canary program `apps/egress-canary/canary.py`.
 
-`canary.py` ships inside `apps/egress-canary/configmap.yaml`, which the DaemonSet mounts
-at `/app/canary.py`. This suite parses `configmap.yaml` and runs tests against
-`data["canary.py"]` itself:
+The program ships as a `.py` source file and the DaemonSet mounts its generated ConfigMap
+block at `/app/canary.py`. This suite loads `canary.py` directly:
   - `EgressCanaryCoreTest` exercises `parse_ip` and `EgressCanary` in-process over a fake
     fetch adapter and deterministic clock, verifying every `vmrule.yaml` state-machine
     invariant (initial quietness, echo fallback, direct vs proxied exit, black-hole
@@ -33,16 +32,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import embeddedpy  # noqa: E402
+from harness import load_shipped_module, shipped_source  # noqa: E402
 
-# The location, not the parse: one extraction for the suites and the ruff gate (#477).
-CONFIGMAP = "apps/egress-canary/configmap.yaml"
-CANARY_PY = embeddedpy.source(CONFIGMAP, "canary.py")
+PROGRAM = "apps/egress-canary/canary.py"
+CANARY_PY = shipped_source(PROGRAM)
 
 
 def load_canary_module():
     """`canary.py` as a fresh module object — a new one per case, so no state survives."""
-    return embeddedpy.module("canary", CONFIGMAP, "canary.py")
+    return load_shipped_module("canary", PROGRAM)
 
 
 class FakeFetcher:

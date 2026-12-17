@@ -1,21 +1,8 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# The forward proxy hath's cache-fill downloads go through (ADR-0086). A plain
-# HTTP proxy (absolute-form GET + CONNECT) is all it needs -- cache fetches are
-# plain HTTP to bare IPs on port 80, and the e-hentai control/gallery HTTPS goes
-# through it too.
-#
-# WHY THIS POD AND NOT A ROUTER RULE. Those downloads carry no domain (the URL
-# host is an IP), so honk's `domain()` rules -- including `geosite: ehentai` --
-# never see them, and the pod's `home-ops.internal/egress: direct` label sends
-# them down `sip(192.168.9.80/30) -> direct` from the home line, where they are
-# reset on send. The router cannot scope a new rule to hath: the direct pool is
-# shared by qbt / lancache / the canary, and proxying their port 80 would leak
-# tracker announces and break the canary. This proxy pod deliberately carries
-# NO egress label -- its egress leaves via the node address, falls to the
-# router's fallback (节点选择), and is proxied. hath's RPC client ignores
-# `--proxy` (`src/rpc.rs` hardcodes `no_proxy`), so the tracker still sees the
-# home IP for the RPC channel, which is what the client's registration needs.
+# The forward proxy hath's cache-fill downloads go through (ADR-0086). The program is
+# `apps/hath/proxy.py`; the `proxy.py` data key below is written from it by
+# `scripts/embeddedpy.py --write` — edit the .py, never this block.
 #
 # Only cluster pods (10.244.0.0/16) are accepted — the proxy is a ClusterIP
 # service, no route from the LAN.
@@ -25,23 +12,36 @@ metadata:
   name: hath-egress-proxy
   namespace: hath
 data:
+  # generated from apps/hath/proxy.py by scripts/embeddedpy.py --write — do not edit this block
   proxy.py: |
     #!/usr/bin/env python3
-    """HTTP forward proxy for hath's cache-fill downloads.
+    """HTTP forward proxy for hath's cache-fill downloads (ADR-0086).
+
+    The program ships as `apps/hath/proxy.py` and is mounted from the ConfigMap at
+    `/app/proxy.py`; the ConfigMap's `data.proxy.py` block is generated from this
+    file by `scripts/embeddedpy.py --write`. A plain HTTP proxy (absolute-form GET +
+    CONNECT) is all it needs -- cache fetches are plain HTTP to bare IPs on port 80,
+    and the e-hentai control/gallery HTTPS goes through it too.
+
+    WHY THIS POD AND NOT A ROUTER RULE. Those downloads carry no domain (the URL
+    host is an IP), so honk's `domain()` rules -- including `geosite: ehentai` --
+    never see them, and the pod's `home-ops.internal/egress: direct` label sends
+    them down `sip(192.168.9.80/30) -> direct` from the home line, where they are
+    reset on send. The router cannot scope a new rule to hath: the direct pool is
+    shared by qbt / lancache / the canary, and proxying their port 80 would leak
+    tracker announces and break the canary. This proxy pod deliberately carries
+    NO egress label -- its egress leaves via the node address, falls to the
+    router's fallback (节点选择), and is proxied.
 
     hath fetches cache misses from other H@H nodes as plain HTTP to bare IPs on
-    port 80 (`route::cache`, sources from the tracker's `srfetch`). The router's
-    honk config can only classify that by source: the pod's direct-pool address
-    (192.168.9.80/.81/.82, ADR-0032) matches `sip(192.168.9.80/30) -> direct`
-    before any fallback, so it leaves from the home line and is reset on send. The
-    pool is shared with qbt / lancache / the canary, so no router rule can proxy
-    only hath's port-80 traffic. This pod carries no
-    `home-ops.internal/egress: direct` label: its egress is masqueraded to the
-    node address and the router's fallback (节点选择) proxies it.
+    port 80 (`route::cache`, sources from the tracker's `srfetch`). hath passes
+    `--proxy http://hath-egress-proxy.hath.svc:3128`. Its RPC client ignores the
+    flag (`src/rpc.rs` hardcodes `None` -> `.no_proxy()`), so the RPC channel stays
+    direct and the tracker still sees the home IP for the RPC channel, which is what
+    the client's registration needs.
 
-    hath passes `--proxy http://hath-egress-proxy.hath.svc:3128`. Its RPC client
-    ignores the flag (`src/rpc.rs` hardcodes `None` -> `.no_proxy()`), so the RPC
-    channel stays direct.
+    Only cluster pods (10.244.0.0/16) are accepted — the proxy is a ClusterIP
+    service, no route from the LAN.
     """
     import ipaddress
     import os

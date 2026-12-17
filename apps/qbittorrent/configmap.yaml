@@ -24,7 +24,10 @@
 # on the controller in helmrelease.yaml: reloader only rolls this pod for a ConfigMap
 # that carries it, which excludes the controller-written `qbittorrent-punch` — a punch
 # port change is routine, and a qbt restart costs the recheck of ~6900 torrents.
-# EDITING A SCRIPT HERE still rolls the pod, which is the half worth keeping.
+# EDITING A SCRIPT (its .py, then `scripts/embeddedpy.py --write`) rewrites this
+# ConfigMap and still rolls the pod, which is the half worth keeping. The
+# `init_conf.py` / `announce.py` / `warm.py` data keys are generated blocks from the
+# same-directory .py files — edit those, never the blocks.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -55,6 +58,7 @@ data:
   # TWO lanes, not more. The goal is to fill the NAS's cache, not to beat it: on a cold HDD
   # pool every stream is latency-bound anyway, and more lanes only interleave their reads.
   WARM_LANES: "2"
+  # generated from apps/qbittorrent/init_conf.py by scripts/embeddedpy.py --write — do not edit this block
   init_conf.py: |
     #!/usr/bin/env python3
     """Initialize qBittorrent configuration before startup (spec #206, ticket #211).
@@ -129,8 +133,9 @@ data:
             # was what made every start re-announce everything; the price of keeping it is a
             # wrong-port announce for one boot when the punch moved while the pod was down.
             if "Session\\AnnouncePort" in parser[section]:
+                kept = parser[section]["Session\\AnnouncePort"]
                 log_fn(
-                    f"Keeping Session\\AnnouncePort={parser[section]['Session\\AnnouncePort']} "
+                    f"Keeping Session\\AnnouncePort={kept} "
                     f"from section [{section}] — qBittorrent announces it at load, so an "
                     "unchanged punch needs no re-announce"
                 )
@@ -207,6 +212,7 @@ data:
 
     if __name__ == "__main__":
         raise SystemExit(main())
+  # generated from apps/qbittorrent/announce.py by scripts/embeddedpy.py --write — do not edit this block
   announce.py: |
     #!/usr/bin/env python3
     """Announce-port sync sidecar for qBittorrent — the punch is a FILE now (ADR-0044, #355).
@@ -622,6 +628,7 @@ data:
 
     if __name__ == "__main__":
         main()
+  # generated from apps/qbittorrent/warm.py by scripts/embeddedpy.py --write — do not edit this block
   warm.py: |
     #!/usr/bin/env python3
     """Read /config end to end before qBittorrent does, so the NAS answers it from cache (#742).

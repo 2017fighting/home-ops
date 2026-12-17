@@ -110,9 +110,11 @@ pre-commit:
     # set is `ruff.toml` at the repo root, NOT ruff's default — 0.17.6's default is broader and
     # version-coupled (it reports 140 findings on this tree), so the repo selects E4/E7/E9/F
     # there, once, for this hook, `validate:ruff` and an editor alike. The hook sees only STAGED
-    # `*.py`, which is why `validate:ruff` is the row that runs over the whole tree AND over the
-    # Python embedded in ConfigMaps (#477) — a file edited on GitHub, or a script that is a YAML
-    # `data:` key, never reached a linter here at all.
+    # `*.py`, which is why `validate:ruff` is the row that runs over the whole tree — the
+    # ConfigMap programs are standalone `.py` files now (ADR-0090), so the whole-tree pass
+    # reaches them directly; keeping a ConfigMap block aligned with its source is
+    # `validate:embeddedpy`'s job (run `uv run scripts/embeddedpy.py --write` after editing a
+    # shipped program), not this hook's.
     ruff:
       glob: ["*.py"]
       run: ruff check {staged_files}

@@ -8,7 +8,7 @@
 # ConfigMap's "last run" within a working day.
 #
 # Membership is NOT here — it is the `home-ops/reaper` annotation on a Cluster (the
-# value is that Cluster's keep count). See the program's header in configmap.yaml for
+# value is that Cluster's keep count). See the program's docstring in reaper.py for
 # why a namespace-wide rule would have been wrong on the day this shipped.
 #
 # Three independent ways this can be loudly wrong, all of them in

@@ -1,62 +1,11 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# The canary's whole program. Inline on purpose: it is ~90 lines of stdlib-only
-# Python, and a canary that needs its own image, registry push and digest pin
-# costs more to keep alive than the thing it watches (spec #206 / ADR-0025).
+# The egress canary's ConfigMap (ADR-0025; per-node ADR-0032). The program is
+# `apps/egress-canary/canary.py`; the `canary.py` data key below is written from it
+# by `scripts/embeddedpy.py --write` — edit the .py, never this block.
 #
-# WHAT IT MEASURES. Two facts, every INTERVAL_SECONDS:
-#   · the exit IP an internet echo sees for THIS pod — the pod carries
-#     `home-ops.internal/egress: direct`, so Cilium should be sending it out
-#     through the node it runs on and SNATing it to that node's pool address
-#     (192.168.9.80 / .81 / .82, one per node — ADR-0032);
-#   · the direct-path WAN address, read from the router's natmap JSON (the same
-#     endpoint hath's natmap-sync uses, over the LAN, no credentials).
-# `egress_canary_exit_is_direct` is 1 exactly when those agree. They agree only
-# when the router matched the packet's source against its direct pool
-# (`sip(<pool>) -> direct` over `egress_pool` in terraform/variables.tf, in the
-# router repo), i.e. when the packet
-# really left from a pool address — so the series answers "is this node's direct
-# egress still in effect?", which is the one thing ADR-0025 says must be alerted
-# rather than discovered.
-#
-# WHY THE COMPARISON AND NOT THE LITERAL .8x. A pool address is a LAN address;
-# an internet echo can never return it. What it returns is the WAN address of
-# whichever path was taken — the home line for DIRECT, the VPS for the proxy —
-# and all three pool addresses share the one PPPoE link, so from outside they
-# are indistinguishable. Comparing against a literal address would also make
-# this canary fail on every reschedule, now that the address follows the pod
-# (ADR-0032, "What a future reader would otherwise break" 6).
-# What this series records as a leak is a gated pod leaving from OUTSIDE the
-# pool: no policy for its node, or its node's address missing — then it
-# masquerades to the node IP, stops matching the pool rule and is PROXIED, so
-# the observed IP becomes the VPS's while the natmap baseline stays the home
-# line. Losing a whole node is not that shape: its gated pods lose egress
-# entirely, which is a different signal and a different rule (#263).
-#
-# `egress_canary_exit_absent` is that rule's fact (#263, ADR-0032 D5/D7): 1
-# when the last cycle fetched NO exit IP at all — every echo host failed — 0
-# after any successful fetch, direct or not. It exists because a DROP freezes
-# `exit_is_direct` at its last value (likely 1), so the 2026-11-16 black hole
-# looked exactly like health to the old gauge: "cannot leave at all" is a fact
-# in its own right, not a frozen verdict. The natmap side is deliberately not
-# part of it — a dead router blinds the COMPARISON while the exit stays
-# observable, so absence is an echo-side fact alone.
-#
-# THE ECHO HOSTS ARE US-HOSTED ON PURPOSE. A China-hosted echo (ipw.cn and
-# friends) would be matched by the router's China-direct rule even for a node-IP
-# source, and the canary would report "direct" while the pool was dead — a canary
-# that cannot fail is worse than none. Hosts called out here
-# must stay on the non-CN side of the routing table, and must speak plain HTTP:
-# `library/python:*-alpine` ships no CA bundle, and this probe has no business
-# needing one.
-#
-# Liveness is separate from correctness: a probe CYCLE in which every echo
-# host fails (a single host failing while another answers changes nothing)
-# bumps `egress_canary_failures_total`, sets `egress_canary_exit_absent`
-# (named in minutes by VMRule EgressCanaryNoEgress) and lets
-# `egress_canary_last_success_timestamp_seconds` age (VMRule EgressCanaryBlind,
-# the 15-minute escalation), but it never restarts the pod — a restart would
-# erase the very evidence someone is looking for.
+# The pod mounts this ConfigMap at /app (helmrelease.yaml), so the key name IS the
+# mount: /app/canary.py. The rest of `data` is the program's environment.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -72,6 +21,7 @@ data:
   INTERVAL_SECONDS: "60"
   FETCH_TIMEOUT_SECONDS: "10"
   LISTEN_ADDR: "0.0.0.0:9113"
+  # generated from apps/egress-canary/canary.py by scripts/embeddedpy.py --write — do not edit this block
   canary.py: |
     #!/usr/bin/env python3
     """Egress canary (spec #206, ADR-0025; per-node since ADR-0032): does
@@ -79,6 +29,65 @@ data:
 
     Exposes /metrics (Prometheus text) and /healthz. Stdlib only, no CA bundle
     needed (every probe is plain HTTP), no state outside this process.
+
+    The program ships as `apps/egress-canary/canary.py` and is mounted from the
+    ConfigMap at `/app/canary.py`; the ConfigMap's `data.canary.py` block is generated
+    from this file by `scripts/embeddedpy.py --write`. A canary that needs its own
+    image, registry push and digest pin costs more to keep alive than the thing it
+    watches, which is why it is still a ConfigMap-mounted script (spec #206 / ADR-0025).
+
+    WHAT IT MEASURES. Two facts, every INTERVAL_SECONDS:
+      · the exit IP an internet echo sees for THIS pod — the pod carries
+        `home-ops.internal/egress: direct`, so Cilium should be sending it out
+        through the node it runs on and SNATing it to that node's pool address
+        (192.168.9.80 / .81 / .82, one per node — ADR-0032);
+      · the direct-path WAN address, read from the router's natmap JSON (the same
+        endpoint hath's natmap-sync uses, over the LAN, no credentials).
+    `egress_canary_exit_is_direct` is 1 exactly when those agree. They agree only
+    when the router matched the packet's source against its direct pool
+    (`sip(<pool>) -> direct` over `egress_pool` in terraform/variables.tf, in the
+    router repo), i.e. when the packet really left from a pool address — so the
+    series answers "is this node's direct egress still in effect?", which is the one
+    thing ADR-0025 says must be alerted rather than discovered.
+
+    WHY THE COMPARISON AND NOT THE LITERAL .8x. A pool address is a LAN address;
+    an internet echo can never return it. What it returns is the WAN address of
+    whichever path was taken — the home line for DIRECT, the VPS for the proxy —
+    and all three pool addresses share the one PPPoE link, so from outside they
+    are indistinguishable. Comparing against a literal address would also make
+    this canary fail on every reschedule, now that the address follows the pod
+    (ADR-0032, "What a future reader would otherwise break" 6).
+    What this series records as a leak is a gated pod leaving from OUTSIDE the
+    pool: no policy for its node, or its node's address missing — then it
+    masquerades to the node IP, stops matching the pool rule and is PROXIED, so
+    the observed IP becomes the VPS's while the natmap baseline stays the home
+    line. Losing a whole node is not that shape: its gated pods lose egress
+    entirely, which is a different signal and a different rule (#263).
+
+    `egress_canary_exit_absent` is that rule's fact (#263, ADR-0032 D5/D7): 1
+    when the last cycle fetched NO exit IP at all — every echo host failed — 0
+    after any successful fetch, direct or not. It exists because a DROP freezes
+    `exit_is_direct` at its last value (likely 1), so the 2026-11-16 black hole
+    looked exactly like health to the old gauge: "cannot leave at all" is a fact
+    in its own right, not a frozen verdict. The natmap side is deliberately not
+    part of it — a dead router blinds the COMPARISON while the exit stays
+    observable, so absence is an echo-side fact alone.
+
+    THE ECHO HOSTS ARE US-HOSTED ON PURPOSE. A China-hosted echo (ipw.cn and
+    friends) would be matched by the router's China-direct rule even for a node-IP
+    source, and the canary would report "direct" while the pool was dead — a canary
+    that cannot fail is worse than none. Hosts called out here
+    must stay on the non-CN side of the routing table, and must speak plain HTTP:
+    `library/python:*-alpine` ships no CA bundle, and this probe has no business
+    needing one.
+
+    Liveness is separate from correctness: a probe CYCLE in which every echo
+    host fails (a single host failing while another answers changes nothing)
+    bumps `egress_canary_failures_total`, sets `egress_canary_exit_absent`
+    (named in minutes by VMRule EgressCanaryNoEgress) and lets
+    `egress_canary_last_success_timestamp_seconds` age (VMRule EgressCanaryBlind,
+    the 15-minute escalation), but it never restarts the pod — a restart would
+    erase the very evidence someone is looking for.
     """
     import http.server
     import ipaddress

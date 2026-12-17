@@ -1,5 +1,6 @@
-"""Contract tests for `warm.py` extracted from `apps/qbittorrent/configmap.yaml` (#742).
+"""Contract tests for the qBittorrent prewarm program `apps/qbittorrent/warm.py` (#742).
 
+The program ships as a `.py` source file and the pod mounts its generated ConfigMap block.
 `warm.py` runs in the `prewarm` initContainer before qBittorrent's session load: it reads /config
 end to end with O_DIRECT, so a NAS that has just rebooted answers that load out of a warm ARC
 instead of at ~20 ms per page. What this suite pins is the part the cluster would otherwise be
@@ -30,17 +31,16 @@ import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import embeddedpy  # noqa: E402
+from harness import load_shipped_module, shipped_source  # noqa: E402
 
-# The location, not the parse: one extraction for the suites and the ruff gate (#477).
-CONFIGMAP = "apps/qbittorrent/configmap.yaml"
-WARM_PY = embeddedpy.source(CONFIGMAP, "warm.py")
+PROGRAM = "apps/qbittorrent/warm.py"
+WARM_PY = shipped_source(PROGRAM)
 PAGE = 4096
 
 
 def load_warm_module():
     """`warm.py` as a fresh module object — a new one per case, so no state survives."""
-    return embeddedpy.module("warm", CONFIGMAP, "warm.py")
+    return load_shipped_module("warm", PROGRAM)
 
 
 def buffered_opener(path: str) -> int:

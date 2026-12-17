@@ -1,7 +1,7 @@
-"""Contract tests for the CNPG reaper extracted from its ConfigMap (ADR-0057).
+"""Contract tests for the CNPG reaper program `infrastructure/database/cnpg-reaper/reaper.py` (ADR-0057).
 
-`reaper.py` ships inside `infrastructure/database/cnpg-reaper/configmap.yaml` and runs
-from CronJob/`database/cnpg-reaper`. It is the only principal in the repo allowed to
+The program ships as a `.py` source file, its generated ConfigMap block is mounted at
+`/app/reaper.py`, and it runs from CronJob/`database/cnpg-reaper`. It is the only principal in the repo allowed to
 destroy a recovery point, so the rules that make that safe are asserted here rather than
 discovered on the cluster:
 
@@ -39,10 +39,9 @@ from datetime import datetime, timedelta, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import embeddedpy  # noqa: E402
+from harness import load_shipped_module  # noqa: E402
 
-CONFIGMAP = "infrastructure/database/cnpg-reaper/configmap.yaml"
-KEY = "reaper.py"
+PROGRAM = "infrastructure/database/cnpg-reaper/reaper.py"
 ANNOTATION = "home-ops/reaper"
 
 
@@ -152,7 +151,7 @@ class FakeTransport:
 
 
 class ReaperTest(unittest.TestCase):
-    MODULE = embeddedpy.module("reaper", CONFIGMAP, KEY)
+    MODULE = load_shipped_module("reaper", PROGRAM)
 
     def run_main(self, api: FakeApi, *, keep: int = 30, stale: float = 24.0) -> tuple[int, str]:
         out = io.StringIO()

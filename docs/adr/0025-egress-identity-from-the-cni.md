@@ -9,7 +9,7 @@ single-gateway shape below.** What ADR-0032 replaced: the one gateway node (`egr
 would otherwise break" — that losing the gateway degrades to **proxied** — was measured false on
 2026-11-16: with the `Node` object still present (Talos never deletes it) gated pods have no egress at
 all. The rest still stands: the label is the interface, `hostNetwork` pods can never be direct, and the
-canary + alerts are production. **Amends
+canary + alerts are production. **Amended by [ADR-0090](0090-configmap-python-blocks-are-generated-from-py-sources.md) (2026-12-17): the canary's program source is `apps/egress-canary/canary.py` and its ConfigMap block is generated from it; the ConfigMap-mounted stdlib runtime is unchanged.** **Amends
 [ADR-0024](0024-egress-directness-by-source-and-destination.md)**:
 the judge is still "where does it leave from", but *how* a workload acquires that identity changes from
 "an address somebody derived and published" to "a label the CNI matches". Spec #206. Supersedes #191's

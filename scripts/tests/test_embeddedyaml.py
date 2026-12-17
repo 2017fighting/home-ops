@@ -27,7 +27,7 @@ fills, and each case here is a shape that gap let through or would wrongly repor
   * `--check -- <files>` reads exactly those paths (the pre-commit row's shape), and a path
     that is not a manifest or is ciphertext contributes nothing to it.
 
-DELIBERATELY NOT HERE: whether the tree's embedded documents are clean (the `validate:ruff`
+DELIBERATELY NOT HERE: whether the tree's embedded documents are clean (the `validate:embeddedyaml`
 stage runs the real check over the real tree — a suite asserting that would be a second gate
 that could pass while the first failed), and what any document SHOULD contain.
 

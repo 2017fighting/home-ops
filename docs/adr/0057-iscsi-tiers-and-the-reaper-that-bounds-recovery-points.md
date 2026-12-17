@@ -1,7 +1,7 @@
 # The iSCSI volumes carry a tier too, and something has to prune the recovery points
 
 Status: Accepted (2026-12-05). Continues ADR-0055 — which built the five NFS tiers and reserved
-`home-ops/iscsi/<tier>` for this — and supersedes nothing. #488 is the issue; the runbook is
+`home-ops/iscsi/<tier>` for this — and supersedes nothing. Amended by [ADR-0090](0090-configmap-python-blocks-are-generated-from-py-sources.md) (2026-12-17): the reaper's source is `infrastructure/database/cnpg-reaper/reaper.py` beside its ConfigMap, whose `reaper.py` block is generated from it; the stdlib-in-a-ConfigMap runtime is unchanged. #488 is the issue; the runbook is
 `docs/storage-snapshots.md`.
 
 ADR-0055 ended by naming two things out of scope: `pg-cluster`, because migrating it is a restore
@@ -69,8 +69,10 @@ snapshots keep the policy that cannot lose data to an object delete, and "the ob
 snapshot's whole life" is confined to the family something prunes on purpose. Flipping the default
 would have been simpler and would have made ADR-0013's own drill objects destructive.
 
-**4. The pruning is a reaper this repo owns** — `CronJob/database/cnpg-reaper`, ~200 lines of
-stdlib Python in a ConfigMap, per Cluster that carries a `home-ops/reaper` annotation whose value is
+**4. The pruning is a reaper this repo owns** — `CronJob/database/cnpg-reaper`, ~240 lines of
+stdlib Python in a ConfigMap (source `infrastructure/database/cnpg-reaper/reaper.py`, its block
+generated — [ADR-0090](0090-configmap-python-blocks-are-generated-from-py-sources.md)), per Cluster
+that carries a `home-ops/reaper` annotation whose value is
 its keep count. It keeps the newest N *completed* `Backup` objects, and it is bounded by three
 interlocks: it never deletes the newest completed backup; it refuses the whole Cluster when the
 newest completed backup is already older than 24h (a broken chain must not lose its remaining

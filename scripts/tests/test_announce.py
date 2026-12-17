@@ -1,14 +1,13 @@
-"""Contract tests for the qBittorrent announce sidecar extracted from its ConfigMap (#355).
+"""Contract tests for the qBittorrent announce sidecar `apps/qbittorrent/announce.py` (#355).
 
-`announce.py` ships inside `apps/qbittorrent/configmap.yaml`, which is what the
-pod mounts at `/scripts/announce.py`. So this suite parses `configmap.yaml` and runs tests
-against `data["announce.py"]` itself:
-  - `AnnounceCoreTest` executes the extracted module's `AnnounceSyncer` in-process over
+The program ships as a `.py` source file and the pod mounts its generated ConfigMap block
+at `/scripts/announce.py`. This suite loads `announce.py` directly:
+  - `AnnounceCoreTest` executes the module's `AnnounceSyncer` in-process over
     an in-memory `WebUIPort` stub and deterministic fake clock/sleeper (zero sockets,
     zero wall-clock sleeps), covering steady state, deferred-configure landing order,
     `port == 0` down documents and recovery, qbt restarts, landing timeouts, corrupt
     files, and absent directory warnings.
-  - `AnnounceSubprocessSmokeTest` runs the extracted script once as a real subprocess
+  - `AnnounceSubprocessSmokeTest` runs the program once as a real subprocess
     against `HttpWebUI` + a localhost WebUI stub to verify CLI wiring, `/metrics`
     exposition, and SIGTERM handling.
 
@@ -31,14 +30,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import embeddedpy  # noqa: E402
+from harness import load_shipped_module, shipped_source  # noqa: E402
 
 FIRST_PORT, SECOND_PORT = 31001, 31002
-# WHERE the script lives, not how to get it out of the YAML: `scripts/embeddedpy.py` is the one
-# extraction (the same one `validate:ruff` lints through), so this suite cannot drift from the
-# gate over what "the script" is — it was one of three copies of the same four lines (#477).
-CONFIGMAP = "apps/qbittorrent/configmap.yaml"
-ANNOUNCE_PY = embeddedpy.source(CONFIGMAP, "announce.py")
+# WHERE the source lives: one shipped-program loader for the suites, and the ruff gate lints
+# the .py file directly (`validate:ruff`).
+PROGRAM = "apps/qbittorrent/announce.py"
+ANNOUNCE_PY = shipped_source(PROGRAM)
 EXPECTED_METRICS = {
     "qbt_punch_file_present",
     "qbt_punch_up",
@@ -51,7 +49,7 @@ EXPECTED_METRICS = {
 
 def load_announce_module():
     """`announce.py` as a fresh module object — a new one per case, so no state survives."""
-    return embeddedpy.module("announce", CONFIGMAP, "announce.py")
+    return load_shipped_module("announce", PROGRAM)
 
 
 class FakeClock:

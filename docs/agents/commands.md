@@ -53,6 +53,15 @@ Measuring a process INSIDE a pod: `/proc/<pid>/io` and `/proc/<pid>/stat` sample
 apart gives bytes read, syscalls and CPU ticks without touching the filesystem — `df` and `du` on a
 `hard` NFS mount block for as long as the server is slow, past any `kubectl exec` timeout.
 
+## ConfigMap programs
+
+The `.py` programs the cluster mounts — egress canary, hath proxy, qbittorrent's three, rauthy-pam-sync, cnpg-reaper — are source files beside their ConfigMap manifest; the `data.<name>.py` block is generated from them (ADR-0090). Edit the `.py`, then regenerate; `validate:embeddedpy` is the drift check.
+
+```bash
+uv run scripts/embeddedpy.py --write   # regenerate every data.<key>.py block from its sibling .py
+uv run scripts/embeddedpy.py           # drift check: what validate:embeddedpy runs
+```
+
 ## The GPU
 
 Both GPU apps (jellyfin, immich-ML) pin cp-1 with an inline `nvidia.com/gpu` limit, so a cp-1 outage means those two pods are Pending until it returns — accepted (ADR-0039 retired the CPU-form switch: the CPU form had nowhere to run). The device runbook is `docs/gpu.md`, including the ordering rule for resetting cp-1's Tesla P4 after a hard VM reset — that one is a PVE-host operation.

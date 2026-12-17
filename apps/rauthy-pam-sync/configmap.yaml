@@ -1,29 +1,39 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# Rauthy's LDAPS directory only lists users that have a PAM account: `directory::load`
-# resolves each user's `uid` through `pam_users` (`book/src/work/ldap.md`, "the PAM
-# username is the `uid`"), so a user who registered without one is INVISIBLE to
-# Jellyfin's LDAP plugin while the service bind, the OIDC clients and the web login all
-# keep working. Rauthy has no auto-provision for it (`PamUser::insert` is only the admin
-# endpoint's), so this job closes the gap.
-#
-# The source is `GET /pam/emails_unlinked` — a LEFT JOIN over `pam_users` — so the job
-# is idempotent by construction: a user it creates drops out on the next run, and an
-# empty list is the normal state. The username is the user's `preferred_username`
-# (Rauthy's `user_values`, the same field Jellyfin's `LdapUid` mapping names), falling
-# back to the email's local part, sanitised to the PAM regex `^[a-z][a-z0-9_-]{1,61}$`.
-#
-# A collision (two emails with one local part) is left to the API to refuse, which makes
-# the Job failed rather than choosing a name nobody asked for — one un-provisionable
-# user must not silently become `alice-2` in Jellyfin's login box.
+# The rauthy-pam-sync program's ConfigMap (ADR-0084). The program is
+# `apps/rauthy-pam-sync/sync.py`; the `sync.py` data key below is written from it by
+# `scripts/embeddedpy.py --write` — edit the .py, never this block.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: rauthy-pam-sync
   namespace: rauthy-pam-sync
 data:
+  # generated from apps/rauthy-pam-sync/sync.py by scripts/embeddedpy.py --write — do not edit this block
   sync.py: |
-    """Create a PAM account for every Rauthy user without one (see this file's header)."""
+    """Create a PAM account for every Rauthy user without one (ADR-0084).
+
+    The program ships as `apps/rauthy-pam-sync/sync.py` and is mounted from the ConfigMap
+    at `/app/sync.py`; the ConfigMap's `data.sync.py` block is generated from this file
+    by `scripts/embeddedpy.py --write`.
+
+    Rauthy's LDAPS directory only lists users that have a PAM account: `directory::load`
+    resolves each user's `uid` through `pam_users` (`book/src/work/ldap.md`, "the PAM
+    username is the `uid`"), so a user who registered without one is INVISIBLE to
+    Jellyfin's LDAP plugin while the service bind, the OIDC clients and the web login all
+    keep working. Rauthy has no auto-provision for it (`PamUser::insert` is only the admin
+    endpoint's), so this job closes the gap.
+
+    The source is `GET /pam/emails_unlinked` — a LEFT JOIN over `pam_users` — so the job
+    is idempotent by construction: a user it creates drops out on the next run, and an
+    empty list is the normal state. The username is the user's `preferred_username`
+    (Rauthy's `user_values`, the same field Jellyfin's `LdapUid` mapping names), falling
+    back to the email's local part, sanitised to the PAM regex `^[a-z][a-z0-9_-]{1,61}$`.
+
+    A collision (two emails with one local part) is left to the API to refuse, which makes
+    the Job failed rather than choosing a name nobody asked for — one un-provisionable
+    user must not silently become `alice-2` in Jellyfin's login box.
+    """
 
     import json
     import os

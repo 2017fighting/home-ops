@@ -1,8 +1,8 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/cronjob-batch-v1.json
 # THE DIRECTORY'S OTHER HALF (ADR-0084). Rauthy serves Jellyfin's LDAPS, but its user
-# entries exist only for users with a PAM account — the program's header in
-# configmap.yaml has the source and the failure it collects. This file is only the clock
+# entries exist only for users with a PAM account — the program's docstring in
+# sync.py has the source and the failure it collects. This file is only the clock
 # and the pod: ten minutes is far below the time a person needs between "I registered"
 # and "I want to watch something", and the run is a couple of API calls.
 #

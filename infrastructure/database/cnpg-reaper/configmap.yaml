@@ -1,51 +1,62 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
-# The reaper's whole program. Inline on purpose, same reasoning as the egress
-# canary: ~200 lines of stdlib-only Python, and a repo-owned image plus a registry
-# push for something this small costs more to keep alive than the thing it does.
+# The recovery-point reaper's ConfigMap (ADR-0057). The program is
+# `infrastructure/database/cnpg-reaper/reaper.py`; the `reaper.py` data key below is
+# written from it by `scripts/embeddedpy.py --write` — edit the .py, never this block.
 #
-# WHAT IT DOES, per Cluster that carries the `home-ops/reaper` annotation (the value is that
-# Cluster's keep count; an empty value means the Job's KEEP_COMPLETED, 30):
-#   · keeps the newest N *completed* Backups, and refuses to prune at all when the
-#     newest completed one is older than STALE_HOURS — a broken backup chain must not
-#     have its remaining evidence deleted by the very job that runs on a schedule;
-#   · deletes each older Backup's VolumeSnapshots explicitly, THEN the Backup, rather
-#     than trusting ownerRef GC. The GC does work here (`snapshotOwnerReference:
-#     backup`, verified on live objects), but with the Retain policy still on some
-#     contents a GC-only delete removes the object and leaves the ZFS snapshot — so
-#     the order is the one that can be observed in the log;
-#   · writes what it did to ConfigMap/cnpg-reaper-last-run, then exits non-zero if any
-#     delete failed (that is what makes the Job Failed and the alert fire);
-#   · resends the API server's own pre-execution refusals — 429 and 503, honouring their
-#     Retry-After — which is what keeps a healthy cluster from reading as a failed run.
-#     2026-12-13 16:17Z is the case: `Cacher.GetList` answered this program's selector
-#     LIST with 429 because the CNPG `backups` watch cache was uninitialized (KEP-4568),
-#     the Pod died on the uncaught HTTPError, and the Job's backoffLimit produced a clean
-#     17-Backup run seconds later. The retry moves that recovery inside the run.
-#
-# WHY IT EXISTS AT ALL: CNPG does not prune volumeSnapshot backups. `spec.backup.
-# retentionPolicy` is consumed only on the Barman path (CNPG 1.30.2
-# `backupMaintenance`), `ScheduledBackup` has no retention field, and upstream has the
-# gap open as cloudnative-pg#6009 since 2024-11. #488 measured the result here: 363
-# Backups, 316 VolumeSnapshots, 317 ZFS snapshots, 29.3 GiB. ADR-0057 owns the
-# decision, including why this is hand-rolled rather than cnpg-prune.
-#
-# MEMBERSHIP IS THE ANNOTATION, not "everything in the namespace": on the day this
-# shipped, `pg-cluster` still had 363 recovery points and no `pg` cluster existed yet.
-# A namespace-wide rule would have pruned the pre-migration cluster on its first run.
-# To enrol a Cluster, add `home-ops/reaper: "30"` to it in git — nothing else.
-#
-# It talks to the API with the ServiceAccount token and stdlib urllib; there is no
-# kubectl in the image and no jq. RBAC is in rbac.yaml and scoped to one namespace.
+# The CronJob mounts this ConfigMap at /app and runs `/app/reaper.py`; RBAC is scoped to
+# the `database` namespace (rbac.yaml).
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: cnpg-reaper
   namespace: database
 data:
+  # generated from infrastructure/database/cnpg-reaper/reaper.py by scripts/embeddedpy.py --write — do not edit this block
   reaper.py: |
     #!/usr/bin/env python3
-    """CNPG recovery-point reaper (ADR-0057). See this ConfigMap's header."""
+    """CNPG recovery-point reaper (ADR-0057).
+
+    The program ships as `infrastructure/database/cnpg-reaper/reaper.py` and is mounted
+    from the ConfigMap at `/app/reaper.py`; the ConfigMap's `data.reaper.py` block is
+    generated from this file by `scripts/embeddedpy.py --write`. It is stdlib-only Python
+    in a ConfigMap rather than a repo-owned image: ~240 lines for something this small
+    costs more to keep alive than the thing it does.
+
+    WHAT IT DOES, per Cluster that carries the `home-ops/reaper` annotation (the value is that
+    Cluster's keep count; an empty value means the Job's KEEP_COMPLETED, 30):
+      · keeps the newest N *completed* Backups, and refuses to prune at all when the
+        newest completed one is older than STALE_HOURS — a broken backup chain must not
+        have its remaining evidence deleted by the very job that runs on a schedule;
+      · deletes each older Backup's VolumeSnapshots explicitly, THEN the Backup, rather
+        than trusting ownerRef GC. The GC does work here (`snapshotOwnerReference:
+        backup`, verified on live objects), but with the Retain policy still on some
+        contents a GC-only delete removes the object and leaves the ZFS snapshot — so
+        the order is the one that can be observed in the log;
+      · writes what it did to ConfigMap/cnpg-reaper-last-run, then exits non-zero if any
+        delete failed (that is what makes the Job Failed and the alert fire);
+      · resends the API server's own pre-execution refusals — 429 and 503, honouring their
+        Retry-After — which is what keeps a healthy cluster from reading as a failed run.
+        2026-12-13 16:17Z is the case: `Cacher.GetList` answered this program's selector
+        LIST with 429 because the CNPG `backups` watch cache was uninitialized (KEP-4568),
+        the Pod died on the uncaught HTTPError, and the Job's backoffLimit produced a clean
+        17-Backup run seconds later. The retry moves that recovery inside the run.
+
+    WHY IT EXISTS AT ALL: CNPG does not prune volumeSnapshot backups. `spec.backup.
+    retentionPolicy` is consumed only on the Barman path (CNPG 1.30.2
+    `backupMaintenance`), `ScheduledBackup` has no retention field, and upstream has the
+    gap open as cloudnative-pg#6009 since 2024-11. #488 measured the result here: 363
+    Backups, 316 VolumeSnapshots, 317 ZFS snapshots, 29.3 GiB. ADR-0057 owns the
+    decision, including why this is hand-rolled rather than cnpg-prune.
+
+    MEMBERSHIP IS THE ANNOTATION, not "everything in the namespace": on the day this
+    shipped, `pg-cluster` still had 363 recovery points and no `pg` cluster existed yet.
+    A namespace-wide rule would have pruned the pre-migration cluster on its first run.
+    To enrol a Cluster, add `home-ops/reaper: "30"` to it in git — nothing else.
+
+    It talks to the API with the ServiceAccount token and stdlib urllib; there is no
+    kubectl in the image and no jq. RBAC is in rbac.yaml and scoped to one namespace.
+    """
 
     import json
     import os

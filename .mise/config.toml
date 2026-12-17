@@ -179,6 +179,7 @@ depends = [
   "validate:test-lint",
   "validate:lint",
   "validate:test-embeddedpy",
+  "validate:embeddedpy",
   "validate:ruff",
   "validate:test-embeddedyaml",
   "validate:embeddedyaml",
@@ -363,13 +364,28 @@ depends = ["validate:test-lint"]
 run = "uv run --locked scripts/lint.py"
 
 [tasks."validate:test-embeddedpy"]
-# The extractor's contract (scripts/embeddedpy.py, #477): which `data:` keys count as a script,
-# what is skipped and why, and that an empty discovery is exit 2 rather than a pass. It runs
-# BEFORE the ruff row for the same reason the lint's suite runs before the lint: an extractor
-# that stopped finding the ConfigMap scripts must read as a broken reader, never as "the
-# embedded python is clean".
-description = "Contract tests for the ConfigMap python extractor (offline)"
+# The generator's contract (scripts/embeddedpy.py, ADR-0090): which `data:` keys count as a
+# generated block, the same-directory `.py` source convention in both directions (missing
+# source, orphan, duplicate claim), byte-exact drift including the generated marker, `--write`
+# preserving the rest of the manifest and staying idempotent, and the audit-family exit codes
+# with an empty discovery at exit 2 rather than a pass. It runs BEFORE the embeddedpy row for
+# the same reason the lint's suite runs before the lint: a generator that stopped finding the
+# ConfigMap programs must read as a broken reader, never as "the embedded python is clean".
+description = "Contract tests for the ConfigMap python generator (offline)"
 run = "uv run --quiet --locked scripts/tests/test_embeddedpy.py"
+
+[tasks."validate:embeddedpy"]
+# Drift between every ConfigMap `data.<key>.py` block and its same-directory `.py` source
+# (scripts/embeddedpy.py; ADR-0090). The programs are real `.py` files now — `ruff check .` in
+# validate:ruff lints them directly — and this row is what keeps the rendered manifests from
+# drifting away from those sources. The check is byte-exact (4-space indent, generated marker,
+# key line), names the manifest/key and the source on failure, and `--write`
+# (`uv run scripts/embeddedpy.py --write`) regenerates every block in place. It also flags an
+# orphan `.py` under apps/ or infrastructure/ that no ConfigMap claims, so a source that stops
+# being mounted shows up here as a finding instead of sitting dead in the tree.
+description = "Report drift between ConfigMap python blocks and their .py sources"
+depends = ["validate:test-embeddedpy"]
+run = "uv run --quiet --locked scripts/embeddedpy.py"
 
 [tasks."validate:test-server-dry-run"]
 # The live-API stage's contract (#488 retro): refusal → 1 with clean stdout, skip → 0 with
@@ -399,29 +415,20 @@ uv run --quiet --locked scripts/server-dry-run.py "$dir"
 [tasks."validate:ruff"]
 # The python half of the shellcheck gate (#477), and the answer to a hole this repo had since
 # ruff arrived: the pre-commit hook lints STAGED `*.py` and nothing else, so CI ran no python
-# lint at all, and the Python that ships INSIDE ConfigMaps
-# (`apps/qbittorrent/configmap.yaml`, `apps/egress-canary/configmap.yaml`,
-# `infrastructure/database/cnpg-reaper/configmap.yaml`) was
-# invisible to every gate — a typo there could only be caught by the cluster. Same reasoning as
-# `validate:shellcheck` below: the same floor over EVERY file, so the gate does not depend on how
-# a file got here or on whether a commit happened to touch one.
+# lint at all, and the Python that ships INSIDE ConfigMaps was invisible to every gate — a typo
+# there could only be caught by the cluster. Same reasoning as `validate:shellcheck` below: the
+# same floor over EVERY file, so the gate does not depend on how a file got here or on whether a
+# commit happened to touch one.
 #
 # The rule set is `ruff.toml` at the repo root, stated once for this row, the hook and the
 # editor. It is NOT ruff's default: 0.17.6's default is broader and version-coupled (it reports
 # 140 findings on this tree), so the repo pins E4/E7/E9/F — the pycodestyle+pyflakes floor.
 #
-# The second command is what makes the ConfigMap scripts lintable: `scripts/embeddedpy.py`
-# extracts every `*.py` data key to a scratch tree and runs the same ruff over it. It is a
-# `uv run` entry point because it reads YAML, and it refuses to report green on a
-# zero-match discovery — a selector that stopped matching must never look like a pass.
-description = "ruff over every python script, including the ones embedded in ConfigMaps"
-run = '''
-bash -c '
-set -euo pipefail
-ruff check .
-exec uv run --quiet --locked scripts/embeddedpy.py --check
-' _ "$@"
-'''
+# The ConfigMap programs are standalone `.py` files beside their manifests now (ADR-0090), so
+# this one command lints them directly; the drift check between those sources and the generated
+# YAML blocks is validate:embeddedpy above.
+description = "ruff over every python file in the tree"
+run = "ruff check ."
 
 [tasks."validate:test-embeddedyaml"]
 # The embedded-YAML parser's contract (scripts/embeddedyaml.py, 2026-12-12): which `data:` keys
@@ -603,8 +610,8 @@ description = "Contract tests for the validation pass's stage list (offline)"
 run = "uv run --quiet --locked scripts/tests/test_stage_list.py"
 
 [tasks."validate:test-announce"]
-# The announce sidecar's own contract (scripts/tests/test_announce.py, #355): extracts
-# `data["announce.py"]` from apps/qbittorrent/configmap.yaml and runs
+# The announce sidecar's own contract (scripts/tests/test_announce.py, #355): loads
+# `apps/qbittorrent/announce.py` and runs
 # `AnnounceSyncer` in-process over a fake WebUI + clock (three-step apply in order,
 # mid-run port change, qBittorrent restart re-apply, `port == 0` down document &
 # recovery, landing timeout, corrupt file, absent dir WARN) plus a real subprocess `/metrics`
@@ -644,8 +651,8 @@ description = "Contract tests for the qBittorrent init_conf script (offline)"
 run = "uv run --quiet --locked scripts/tests/test_qbt_init.py"
 
 [tasks."validate:test-qbt-warm"]
-# The pre-warm step's own contract (scripts/tests/test_qbt_warm.py, #742): extracts
-# `data["warm.py"]` from apps/qbittorrent/configmap.yaml and pins what the
+# The pre-warm step's own contract (scripts/tests/test_qbt_warm.py, #742): loads
+# `apps/qbittorrent/warm.py` and pins what the
 # initContainer's log is read for — which files are planned (largest first, `logs/` out), that
 # every read request is a whole page and consumes the whole file, that one unreadable file is a
 # WARN inside the summary and not the end of the warm-up, and that `main()` exits 0 on every
