@@ -78,7 +78,9 @@ data arrives.
 
 `spec.storageClassName` is immutable, so this is always "a new PVC, then move the data". The copy
 runs in a pod that mounts both claims (step 4 says why not on the appliance itself), and it leaves
-the driver's bookkeeping (NFS share, `nfsPath`, `refquota`) untouched.
+the driver's bookkeeping (NFS share, `nfsPath`, `refquota`) untouched. When the two claims live in
+different namespaces — a rename, where a PVC reference is namespace-local — one pod cannot mount
+both; see "When the two claims sit in different namespaces" below.
 
 ```bash
 ns=<namespace>; new_claim=<new-claim>
@@ -266,6 +268,145 @@ So decide which of three the volume is before the copy starts:
 - **the app cannot stop and it does not refill** (a library, a database, someone's state): do not
   copy it live at all. Take the outage, or restore a snapshot ("Restore from a scheduled
   snapshot") — a gap that nothing regenerates is data loss nobody notices until much later.
+
+### When the two claims sit in different namespaces, the copy is a socket between two pods
+
+The `pvc-mover` pod above mounts **both** claims, which a namespace rename cannot do: a PVC
+reference is namespace-local and the claim is `ReadWriteOnce` on a block tier, so the old claim in
+the old namespace and the new claim in the new namespace can never share a pod. The obvious
+substitute — `kubectl exec src -- tar -cf - . | kubectl exec -i dst -- tar -xf -` — works, but it
+drags every byte through the operator's laptop; the fast path is the two pods talking to each
+other, one `tar` stream over a TCP socket on port 9000. That is the shape the 2026-12-16
+qbittorrent cutover used (#807, `qbittorrent-private/qbittorrent-config` →
+`qbittorrent/qbittorrent-config`): **rc=0 in under a minute for 1.23 GiB, in-cluster, the archive
+never leaving the nodes.**
+
+**Quiesce the source first — 0 replicas is not enough on its own.** Suspend the HelmRelease, or its
+next 30m reconcile puts the replica back and writes into the volume mid-stream:
+
+```bash
+flux suspend helmrelease <release> -n <old-ns>
+kubectl -n <old-ns> scale deploy/<app> --replicas=0
+```
+
+An earlier, interrupted attempt in that cutover left Qt `.conf` temp files and a `.nfs…`
+silly-rename behind for exactly this reason.
+
+```bash
+# ---- source pod, in the OLD namespace — serves `tar -C /state -cpf - .` on :9000
+kubectl -n <old-ns> apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: state-src
+spec:
+  restartPolicy: Never
+  containers:
+    - name: src
+      image: library/python:3.15-alpine
+      command:
+        - python3
+        - -c
+        - |
+          import socket, subprocess
+          s = socket.socket()
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(("0.0.0.0", 9000))
+          s.listen(1)
+          print("SRC listening on 9000", flush=True)
+          conn, addr = s.accept()
+          print("SRC conn from", addr, flush=True)
+          rc = subprocess.call(["tar", "-C", "/state", "-cpf", "-", "."], stdout=conn)
+          print(f"SRC stream rc= {rc}", flush=True)
+      volumeMounts: [{name: state, mountPath: /state}]
+  volumes:
+    - name: state
+      persistentVolumeClaim: {claimName: <old-claim>}
+EOF
+kubectl -n <old-ns> wait --for=condition=Ready pod/state-src --timeout=300s
+# wait for "SRC listening on 9000" in `kubectl -n <old-ns> logs state-src` before the next step
+
+# ---- destination pod, in the NEW namespace — connects by pod IP (SRC_IP env)
+src_ip=$(kubectl -n <old-ns> get pod state-src -o jsonpath='{.status.podIP}')
+kubectl -n <new-ns> apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: state-dst
+spec:
+  restartPolicy: Never
+  containers:
+    - name: dst
+      image: library/python:3.15-alpine
+      env:
+        - {name: SRC_IP, value: "$src_ip"}
+      command:
+        - python3
+        - -c
+        - |
+          import os, socket, subprocess
+          c = socket.create_connection((os.environ["SRC_IP"], 9000), timeout=10)
+          c.settimeout(None)   # the inherited fd MUST be blocking — see below
+          p = subprocess.Popen(["tar", "-C", "/state", "-xpf", "-"], stdin=c)
+          rc = p.wait()
+          print(f"DST extract rc= {rc}", flush=True)
+          c.close()
+      volumeMounts: [{name: state, mountPath: /state}]
+  volumes:
+    - name: state
+      persistentVolumeClaim: {claimName: <new-claim>}
+EOF
+kubectl -n <new-ns> wait --for=condition=Ready pod/state-dst --timeout=300s
+kubectl -n <old-ns> logs -f state-src      # SRC conn from (...) / SRC stream rc= 0
+kubectl -n <new-ns> logs state-dst         # DST extract rc= 0
+```
+
+**The line that is not optional: `c.settimeout(None)`.** The first attempt failed with a signature
+that reads like data corruption:
+
+```
+SRC conn from ('10.244.0.100', 56016)
+SRC stream rc= -13
+DST … tar: invalid tar magic
+DST extract rc= 1
+DST after: 4096	/state   DST entries: 1
+```
+
+`-13` is SIGPIPE on the source `tar`; the destination had stopped reading after `tar: invalid tar
+magic`, which is busybox tar's complaint about the *header's magic bytes*. The archive was fine —
+the first block had a valid checksum and `ustar` at offset 257, and rebuilding the same stream into
+a `tar -tvf -` inside the source pod reproduced the failure immediately. **Cause**:
+`socket.create_connection((ip, 9000), timeout=10)` returns a socket in timeout mode, which sets
+`O_NONBLOCK` on the underlying fd. `subprocess.Popen([...], stdin=sock)` hands that fd to `tar`,
+whose `read()` then returns `EAGAIN` — not EOF, not a short read — so tar declares the magic
+invalid and exits 1; the server's write hits a closed socket and dies of SIGPIPE. An inherited fd
+must be blocking: `c.settimeout(None)` (or `os.set_blocking(c.fileno(), True)`; you can check it
+with `os.get_blocking(c.fileno()) is True`).
+
+**Verify with per-file md5, not `du -sb` or `find | wc -l`.** `tar` cannot archive unix sockets and
+says so (`tar: ./qBittorrent/ipc-socket: socket ignored`), so the two sides will never agree on
+bytes or entry count — in this cutover that was exactly the 181 vs 179 entry gap and the ~60 KiB
+`du` difference, not a copy defect. Compare per-file hashes instead (and for the big ones, md5
+alone):
+
+```bash
+for x in "<old-ns> state-src" "<new-ns> state-dst"; do
+  set -- $x
+  kubectl -n "$1" exec "$2" -- sh -c 'cd /state/qBittorrent && md5sum \
+    torrents.db torrents.db-wal torrents.db-shm qBittorrent.conf \
+    categories.json rss/download_rules.json rss/feeds.json watched_folders.json'
+done
+```
+
+8/8 hashes matched on 2026-12-16 between `qbittorrent-private/qbittorrent-config` and
+`qbittorrent/qbittorrent-config`, including the 1.246 GiB `torrents.db`; the two sides' entry
+counts differed only by the sockets. Delete both copy pods once the hashes match, before the app
+comes up on the new claim.
+
+**A destination `Job` is convenient but its completed pod cannot be `exec`ed into** (`cannot exec
+into a container in a completed pod`), so any follow-up check needs its own pod or must be folded
+into the Job's own script — this cutover's md5 list ran that way, from a separate verify pod,
+after deleting the copy Job.
 
 ### A claim the chart names itself cannot be copied into, so it is recreated instead
 
