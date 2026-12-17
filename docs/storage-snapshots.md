@@ -710,10 +710,14 @@ PVC on the right tier and `rsync` into it — the same walk as a migration, for 
 `Retain` means `DeleteVolume` never runs, and `DeleteVolume` is what calls
 `deleteSnapshotTaskForDataset`. A PVC deleted without the steps below leaves a dataset whose
 periodic task keeps snapshotting it **forever** — invisible, unbilled, and on a pool with 20 TiB
-free of 87. Fixed order, or the task outlives the data it was protecting:
+free of 87. Fixed order, or the task outlives the data it was protecting. The protocol's own
+plumbing outlives it the same way, and how much of it there is depends on the protocol: an NFS
+share dies with the dataset (step 4 needs nothing extra for it), while an iSCSI extent and its
+target do not, so step 2 exists only for those:
 
 ```bash
-handle=nova/home-ops/nfs/snap30d/pvc-<uuid>
+handle=nova/home-ops/nfs/snap30d/pvc-<uuid>     # an iSCSI handle is
+                                                # nova/home-ops/iscsi/snap30d/pvc-<uuid>
 
 # 1. the task — this is what stops new snapshots appearing. DELETE on the id, and the
 #    `POST .../snapshottask/delete` this step used to print is a 404 on TrueNAS-25.10.4 — the
@@ -724,9 +728,28 @@ handle=nova/home-ops/nfs/snap30d/pvc-<uuid>
 curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' -d '{}' \
   https://truenas.example.com/api/v2.0/pool/snapshottask/id/<task-id>
 
-# 2. confirm nothing new arrived (compare against step 1's list after a few minutes)
+# 2. iSCSI ONLY — the extent and its per-volume target, the rest of what `DeleteVolume` does.
+#    Skip this step for an NFS volume. On iSCSI the zvol also carries an `iscsi/extent` whose
+#    `path` is `zvol/<handle>` and a target named `csi-<handle, / -> ->`, and `Retain` left both
+#    of them pointing at a dataset that is about to stop existing (#809, 2026-12-17: extent 103
+#    and target 99 outlived qbittorrent's old claim). Find them by the volume's uuid:
+uuid=<uuid>
+curl -s -H "Authorization: Bearer <key>" https://truenas.example.com/api/v2.0/iscsi/extent \
+  | jq -r --arg u "$uuid" '.[] | select(.path // "" | test($u)) | "\(.id)\t\(.path)"'
+curl -s -H "Authorization: Bearer <key>" https://truenas.example.com/api/v2.0/iscsi/target \
+  | jq -r --arg u "$uuid" '.[] | select(.name // "" | test($u)) | "\(.id)\t\(.name)"'
 
-# 3. the dataset, and with it every snapshot it held. Through the API, not SSH: `zfs destroy`
+#    Delete the EXTENT first: on 25.10.8 (measured 2026-12-17) that cascades its `iscsi/targetextent`
+#    row, where `DELETE .../iscsi/targetextent/id/<id>` with a `{}` body answered 422 `force: Input
+#    should be a valid boolean`. Then the target, and read both lists back empty.
+curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' -d '{}' \
+  https://truenas.example.com/api/v2.0/iscsi/extent/id/<extent-id>
+curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' -d '{}' \
+  https://truenas.example.com/api/v2.0/iscsi/target/id/<target-id>
+
+# 3. confirm nothing new arrived (compare against step 1's list after a few minutes)
+
+# 4. the dataset, and with it every snapshot it held. Through the API, not SSH: `zfs destroy`
 #    needs root and the appliance's SSH account is not root. Note the verb — dataset deletion is
 #    DELETE on the id, and `POST .../id/<ds>/delete` is a 404 that reads like a missing dataset.
 #    RECURSIVE GOES IN THE BODY, NOT THE QUERY — measured 2026-12-09 on a `snap30d` cohort
@@ -739,13 +762,13 @@ curl -s -X DELETE -H "Authorization: Bearer <key>" -H 'Content-Type: application
   "https://truenas.example.com/api/v2.0/pool/dataset/id/$(uv run --quiet python -c \
     'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$handle")"
 
-# 4. the Released PV, and any KEEP entry in scripts/pv-audit.py that named it
+# 5. the Released PV, and any KEEP entry in scripts/pv-audit.py that named it
 kubectl delete pv <pv>
 ```
 
 ### Finding what was missed: `mise run dataset-audit`
 
-The three steps above are a procedure, and a procedure somebody skips leaves no trace a Kubernetes
+The steps above are a procedure, and a procedure somebody skips leaves no trace a Kubernetes
 check can see. `scripts/dataset-audit.py` (#487, ADR-0055) is the detector: it reads the live
 StorageClass list for the trees this repo owns (`pool` + `datasetPath`), asks the appliance for the
 datasets under each, and compares them against every PersistentVolume's `spec.csi.volumeHandle` and
@@ -781,14 +804,15 @@ points, and each has to be entered by name with its own reason. The same bucket 
 content whose handle names a dataset that is gone for a reason nobody chose — which is the shape a
 half-deleted volume leaves.
 
-Deleting the PVC before step 1 is recoverable (do 1–3 anyway); deleting the dataset before step 1
+Deleting the PVC before step 1 is recoverable (do 1–4 anyway); deleting the dataset before step 1
 is not, because the task then has nothing to snapshot and TrueNAS will start failing it silently.
 
-Step 3 needs no fourth step for the NFS share: destroying a dataset through the API removes the
+Step 4 needs no fifth step for the NFS share: destroying a dataset through the API removes the
 shares that point into it (verified on seven datasets in batch 1 — zero dangling shares
 afterwards), which is the half `DeleteVolume` normally does. Confirm it if you ever destroy a
 dataset whose share does not sit under it, because a share pointing at a missing path is a broken
-export, not a no-op.
+export, not a no-op. The iSCSI half is step 2, and it does *not* clean itself up: a zvol destroyed
+with its extent still attached leaves the extent pointing at a path that no longer exists.
 
 **`dataset is busy` (HTTP 422, errno 16) is a stuck ZFS unmount, and only a NAS reboot clears it.**
 Three datasets stuck this way across batches 2–3, and the pattern is not what it looked like at
