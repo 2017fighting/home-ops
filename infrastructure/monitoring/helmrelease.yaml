@@ -415,7 +415,9 @@ spec:
           name_attribute_path: name
           # One VoidAuth group per Grafana role (ADR-0091 D5); SuperAdmin is Grafana's own
           # top role and is what the operator's `GrafanaSuperAdmin` membership maps to.
-          role_attribute_path: "contains(groups[*], 'GrafanaSuperAdmin') && 'GrafanaSuperAdmin' || contains(groups[*], 'GrafanaAdmin') && 'GrafanaAdmin' || contains(groups[*], 'GrafanaEditor') && 'GrafanaEditor' || contains(groups[*], 'GrafanaViewer') && 'GrafanaViewer'"
+          # VALUES are Grafana's own role tokens (Admin/Editor/Viewer, GrafanaAdmin with
+          # allow_assign_grafana_admin); a group name as the value is role_attribute_strict_violation.
+          role_attribute_path: "contains(groups[*], 'GrafanaSuperAdmin') && 'GrafanaAdmin' || contains(groups[*], 'GrafanaAdmin') && 'Admin' || contains(groups[*], 'GrafanaEditor') && 'Editor' || contains(groups[*], 'GrafanaViewer') && 'Viewer'"
           role_attribute_strict: true
           allow_sign_up: true
           allow_assign_grafana_admin: true
