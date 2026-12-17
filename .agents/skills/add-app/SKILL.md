@@ -17,7 +17,7 @@ Our model differs from upstream bjw-s in three deliberate ways: we register apps
 | `apps/jellyfin` | GPU via the `nvidia.com/gpu` resource limit (the limit IS the cp-1 pin), CNPG via Role-Password Mirror (no SOPS), multi-PVC + shared media mount |
 | `apps/vaultwarden` | URL-style DB: mirror env + `$(VAR)`-composed `DATABASE_URL`, stateful PVC |
 | `apps/lanraragi` | `edge: gated` — the registry row's `edge` field IS the whole auth wiring; the route carries nothing |
-| `apps/outline` | `edge: sso` — the app is a Rauthy OIDC client and logs in itself; the route still carries nothing |
+| `apps/outline` | `edge: sso` — the app is a VoidAuth OIDC client and logs in itself; the route still carries nothing |
 
 ## Step 1: Gather details
 
@@ -25,12 +25,12 @@ Ask the user (AskUserQuestion) for anything not already given:
 
 1. **App name** — becomes the namespace, release name, service name, and `<app>.${cluster_domain}`.
 2. **Image** repository + tag — pull the current tag from upstream's release page; **do not copy a tag from memory**.
-3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether a human signs in and how far it gets — the registry row's `edge:` class (CONTEXT.md "Gate Class"): `gated` (the edge gate asks for a session, and the row owes `gateGroups:`, for an app with no SSO of its own), `sso` (the gate bypasses — the app is a Rauthy OIDC client), `native`/`machine` (neither, and say why). One field, nothing on the route.
+3. **Port** the app listens on, and the **hostname** (→ HTTPRoute). Whether a human signs in and how far it gets — the registry row's `edge:` class (CONTEXT.md "Gate Class"): `gated` (the edge gate asks for a session, and the row owes `gateGroups:`, for an app with no SSO of its own), `sso` (the gate bypasses — the app is a VoidAuth OIDC client), `native`/`machine` (neither, and say why). One field, nothing on the route.
 4. **Scheduling** — nothing to declare by default: the Workload Profile vocabulary is retired (#217). A GPU app pins itself with a `nvidia.com/gpu` resource limit (only cp-1 has the device plugin — the limit IS the pin, and `deps: gpu-operator` + the limit are all the row needs); never put nodeSelector/tolerations inline (lint rejects them).
 5. **State** — does it store data? Which volumes, sizes, and tiered storageClass (`truenas-nfs-snap90d|snap30d|snap14d|snap7d|scratch`, or `truenas-iscsi-*` per ADR-0075 — `truenas-nfs-retain` is retired; declare standalone `*-pvc.yaml` files and reference them via `existingClaim`, ADR-0055; or add a hardlink-substrate row in `clusters/home/hardlink-substrate.yaml` for the shared media mount).
 6. **Database** — CNPG postgres? Then FOUR pieces, none of them app-local: (a) a `Database` CR in `infrastructure/database/cnpg-cluster/` (see the moviepilot/openlist migration memories); (b) a `role-password-<app>.sops.yaml` in the same dir — type `kubernetes.io/basic-auth`, `stringData: username/password`, label `cnpg.io/reload: "true"`, plus the three reflector annotations with `reflection-auto-namespaces: "^<app>$"` (CONTEXT.md "Role-Password Mirror"); (c) registry deps `infra-database-cluster` AND `reflector`; (d) a role row in `spec.managed.roles` in `infrastructure/database/cnpg-cluster/cluster-pg.yaml` (`name: <app>`, `login: true`, `passwordSecret.name: <app>-role-password`) — the Database CR does NOT create its owner role; cnpg creates/syncs it from that row (hot-applied, no pod restart). Omitting (d) fails the Database CR with `role "<app>" does not exist` (multica first deploy). The DB password NEVER goes into `<app>-secret.sops.yaml` — the app reads the mirror via env `secretKeyRef` (name `<app>-role-password`, key `password`; URL-style apps compose `DATABASE_URL` with `$(VAR)` expansion instead).
 7. **Secrets** — which env vars are secret (→ SOPS `<app>-secret.sops.yaml`) vs non-secret (→ `<app>-env` ConfigMap). DB password excluded — see step 6. Get exact env var names from upstream — never guess.
-8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, Rauthy OIDC, redis, …).
+8. **Dependencies** — other apps/infra this one talks to (qBittorrent, jellyfin, VoidAuth OIDC, redis, …).
 9. **Integration surface** — for every stateful dependency (db/cache/queue), enumerate the app's env schema from upstream source BEFORE recommending where state lives: the schema decides the options. (homarr's `REDIS_DATABASE_INDEX` was what made the cluster's shared valkey viable — a recommendation issued before reading it had to be reversed mid-deploy, 2026-11-13.)
 
 ## Step 2: Create the files
@@ -261,7 +261,7 @@ spec:
 
 **No `parentRefs` here** — the edge identity (Gateway `edge` in `networking`, listener `websecure`) is applied by the App Registry template's `spec.patches` (CONTEXT.md "Edge ParentRef"), so the route file carries hostnames/rules/filters only. Do NOT add a `parentRefs` block and do NOT add a component: the template patch owns `spec.parentRefs` wholesale (no merge key) and would silently overwrite a hand-written list — lint rejects both.
 
-For **authentication** (CONTEXT.md "Gate Class"), the row's `edge:` field and nothing else. The gate is one Gateway-scoped `SecurityPolicy` (`infrastructure/edge/securitypolicy.yaml` — ADR-0030, ADR-0085): Envoy's ext_authz asks OPA, whose table (`apps/opa/configmap.yaml`'s `hosts.json`, one row per hostname) answers. A `gated` app therefore needs no per-app Middleware and no `extensionRef` filter on the route — what makes it gated is the ABSENCE of a bypass row in that table, plus the row's own `gateGroups:` (the Rauthy groups admitted), which check 4c weighs against the table's `groups`. `sso` means the app is an OIDC client of Rauthy (`idm.<zone>`, ADR-0084) and carries the OIDC env/secret in its own HelmRelease (mirror `apps/outline`). The Cloudflare side is derived from the same rows by Terraform — a row that loses its `native`/`machine` marking becomes an app nobody can reach.
+For **authentication** (CONTEXT.md "Gate Class"), the row's `edge:` field and nothing else. The gate is one Gateway-scoped `SecurityPolicy` (`infrastructure/edge/securitypolicy.yaml` — ADR-0030, ADR-0091 D3): Envoy's ext_authz asks **VoidAuth's ProxyAuth** (`voidauth.voidauth.svc:3000` `/api/authz/forward-auth`), whose **ProxyAuth Domain table** — rows in VoidAuth's database, written in its admin UI, stated in `docs/agents/commands.md` — answers. A `gated` app therefore needs no per-app Middleware, no route-level SecurityPolicy and nothing on the route — what makes it gated is a ProxyAuth row naming its hostname with the groups it admits, plus the row's own `gateGroups:` declaring the same (the declaration the runbook is held to; lint cannot read the database). **A new `gated` row is dark until its ProxyAuth row exists** — create it in VoidAuth's UI (Admin → ProxyAuth) before the row merges, or in the same window. `sso` means the app is an OIDC client of VoidAuth (`https://auth.<zone>/oidc` — the issuer is the `/oidc` mount, NO trailing slash) and carries the OIDC env/secret in its own HelmRelease (mirror `apps/outline`); add the client to `scripts/voidauth-bootstrap.py`'s `CLIENTS` and run it `--apply`. The Cloudflare side is derived from the same rows by Terraform — a row that loses its `native`/`machine` marking becomes an app nobody can reach.
 
 ### configmap.yaml (only if non-secret env)
 
@@ -342,7 +342,7 @@ Add ONE input row to `spec.inputs` in `clusters/home/app-registry.yaml` (alphabe
 | an HTTPRoute (ingress)          | `edge`                                            |
 | CNPG postgres (a `Database` CR) | `infra-database-cluster` **and** `reflector`      |
 | the shared media PV             | `storage`                                         |
-| session/auth at runtime (`sso`)      | `rauthy`                                          |
+| session/auth at runtime (`sso`)      | `voidauth`                                          |
 | GPU                             | `gpu-operator`                                    |
 | another app's API               | that app (e.g. `jellyfin`, `qbittorrent`)         |
 
@@ -379,7 +379,7 @@ different namespace is still a typo to fix (`namespace: fob` in `apps/<app>`), a
 refusal on the same object.
 
 After committing + push, confirm reconciliation — for EVERY namespace the commit
-touched, not just the new app: a modified shared app (edge/rauthy/database)
+touched, not just the new app: a modified shared app (edge/voidauth/database)
 can CrashLoop under a green Kustomization, and the app behind it then reports
 something misleading (homarr's `invalid_client` was authelia's crashloop,
 2026-11-13):
@@ -404,7 +404,7 @@ Show the user the created files and the registry row, and get confirmation befor
 - **Putting pod-security labels anywhere but the row's `extraNsLabels`** — the registry template renders the namespace, so labels set elsewhere (or nowhere) drift; only `extraNsLabels` lands on it.
 - **Declaring a namespace yourself** — the registry template renders one per row, so a hand-written `apps/<app>/namespace.yaml` is a second declaration and lint rejects it.
 - **`kubectl create namespace <app>` to satisfy the pre-push dry-run** — a new app's namespace is rendered by its own registry row, and `server-dry-run` exempts the matching `namespaces "<app>" not found` (#576). Creating it by hand writes to the cluster to judge the cluster, is invisible to git, and makes the removal runbook and `ns-audit` disagree with reality for as long as the PR is open.
-- **Setting `edge:` by copy-paste** — a class the four do not contain is one finding, from check 1b, for every row (it also spells out what Terraform does with the value). `gated` promises the app has no login of its own (the edge gate is the gate) and owes `gateGroups:`, `sso` promises it IS a Rauthy OIDC client (mirror `apps/outline`), and `native`/`machine` remove both gates and owe a reason. The wrong class is a gate in front of an app that logs in itself, or a browser app nobody can reach.
+- **Setting `edge:` by copy-paste** — a class the four do not contain is one finding, from check 1b, for every row (it also spells out what Terraform does with the value). `gated` promises the app has no login of its own (the edge gate is the gate) and owes `gateGroups:`, `sso` promises it IS a VoidAuth OIDC client (mirror `apps/outline`), and `native`/`machine` remove both gates and owe a reason. The wrong class is a gate in front of an app that logs in itself, or a browser app nobody can reach.
 - **Copying the image tag from this skill** — pull it from upstream's release page. (No chart version to copy: `chartRef` + the one shared OCIRepository pin it fleet-wide.)
 - **Hand-rolling scheduling under defaultPodOptions** — nodeSelector/affinity/tolerations are rejected by lint; scheduling is resource limits alone (a GPU app's `nvidia.com/gpu` limit IS the pin).
 - **Guessing SOPS/env field names** — a wrong key renders empty with no error. Get exact names from upstream or leave `<FIXME: field name>` placeholders and flag them.

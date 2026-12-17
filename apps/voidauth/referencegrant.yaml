@@ -1,0 +1,25 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/referencegrant_v1beta1.json
+# Lets the edge's ext-auth SecurityPolicy call VoidAuth's Service (ADR-0091 D3). Gateway API
+# resolves every cross-namespace backendRef through a ReferenceGrant in the BACKEND's namespace —
+# Envoy Gateway's SecurityPolicy included — and the failure is the loud-at-the-controller,
+# silent-at-the-edge kind:
+#
+#   ExtAuth: backend ref to Service voidauth/voidauth not permitted by any ReferenceGrant
+#
+# Only the Gateway-scoped `edge-ext-auth` (networking) names this Service; the four route-scoped
+# policies that used to name OPA's retired with it.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: ext-auth
+  namespace: voidauth
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: networking
+  to:
+    - group: ""
+      kind: Service
+      name: voidauth

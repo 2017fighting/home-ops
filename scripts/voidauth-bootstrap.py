@@ -77,11 +77,13 @@ GROUPS: dict[str, tuple[bool, str]] = {
 }
 
 # client_id → (redirect paths on the zone, secret source)
-# The set is the OIDC clients Rauthy held on 2026-12-18 (read from its API before the swap),
-# minus `jellyfin` — Jellyfin binds to the LDAP service account now, not to a password-grant
-# client — plus `edge`, the Envoy OIDC filter's client for the four gated names. `edge` is
-# TRANSITIONAL: it exists so PR2 (issuer swap) can land before PR3 (gate swap) without a window
-# where the gated names can neither log in nor be verified, and PR3 deletes it with OPA.
+# The set is the OIDC clients the apps consume — the seven Rauthy held on 2026-12-18, read from
+# its API before the swap. `jellyfin` is absent: Jellyfin binds to the LDAP service account now,
+# not to a password-grant client. `edge` — the Envoy OIDC filter's client for the four gated
+# names — was TRANSITIONAL: it existed so the issuer swap (#828) could land before the gate swap
+# without a window where the gated names could neither log in nor be verified, and it retires
+# with OPA. A client present in VoidAuth but not declared here is reported as drift and deleted
+# under --apply, so running this once after the gate PR is what removes `edge`.
 CLIENTS: dict[str, dict] = {
     "outline": {
         "redirects": ["auth/oidc.callback"],
@@ -110,13 +112,6 @@ CLIENTS: dict[str, dict] = {
     "openlist": {
         "redirects": ["api/auth/sso_callback?method=get_sso_id", "api/auth/sso_callback?method=sso_get_token"],
         "secret": ("apps/voidauth/ui-client-secrets.sops.yaml", "OPENLIST_OIDC_CLIENT_SECRET"),
-    },
-    "edge": {
-        # one callback per gated hostname; the four are the registry's `gated` rows
-        "redirects": [f"{app}/oauth2/callback" for app in ("lanraragi", "neokikoeru", "qbittorrent", "syncthing")],
-        "secret": ("infrastructure/edge/edge-oidc-client.sops.yaml", "client-secret"),
-        "require_mfa": True,  # the only forced-MFA surface, as it was on Rauthy (ADR-0084 D4)
-        "host_prefix": "",  # not `<id>.<zone>` — see client_body
     },
 }
 
@@ -307,23 +302,24 @@ class VoidAuth:
         return body if status == 200 and isinstance(body, dict) else None
 
     def client_body(self, client_id: str, zone: str, secret: str) -> dict:
-        spec = CLIENTS[client_id]
-        # `<id>.<zone>` is the app's hostname; `edge` has no hostname of its own, its four callbacks
-        # are on the gated apps' names (`host_prefix` is "" and `redirects` already name the app).
-        prefix = spec.get("host_prefix", f"{client_id}.")
         return {
             "client_id": client_id,
             "client_name": client_id,
-            "redirect_uris": [f"https://{prefix}{zone}/{p}" for p in spec["redirects"]],
+            "redirect_uris": [f"https://{client_id}.{zone}/{r}" for r in CLIENTS[client_id]["redirects"]],
             "client_secret": secret,
             "token_endpoint_auth_method": AUTH_METHOD,
             "response_types": RESPONSE_TYPES,
             "grant_types": GRANT_TYPES,
             "skip_consent": True,  # first-party clients; the consent screen is a click nobody needs
-            "require_mfa": bool(spec.get("require_mfa", False)),
-            "hide_from_home": client_id == "edge",  # a gate's client is not an app on the portal
+            "require_mfa": False,
+            "hide_from_home": False,
             "groups": [],
         }
+
+    def delete_client(self, client_id: str) -> None:
+        status, out, _ = self._request("DELETE", f"/api/admin/client/{urllib.parse.quote(client_id)}")
+        if status != 200:
+            raise RuntimeError(f"client {client_id}: DELETE answered {status}: {out!r}")
 
     def create_client(self, body: dict) -> dict:
         status, out, _ = self._request("POST", "/api/admin/client", body=body)
@@ -416,9 +412,19 @@ def main(argv: list[str] | None = None) -> int:
                 if have is None:
                     va.create_client(want)
                 else:
-                    # keep the stored secret: PATCH without the field leaves it alone
-                    patch = {k: v for k, v in want.items() if k != "client_secret"}
-                    va.patch_client(patch)
+                    # VoidAuth REQUIRES client_secret on every PATCH of a non-public client (it
+                    # does not leave the stored one alone — measured 2026-12-18, 400 otherwise);
+                    # `want` carries the declared secret, which is the same value it stored.
+                    va.patch_client(want)
+        # a client in VoidAuth that the declaration does not name is retired state, not a stray:
+        # `edge` after the gate PR. Reported as drift; deleted under --apply.
+        declared = set(CLIENTS)
+        for c in va.clients():
+            cid = c.get("client_id")
+            if cid and cid not in declared:
+                findings.append(f"client {cid}: in VoidAuth but not declared (retired) — deleted under --apply")
+                if args.apply:
+                    va.delete_client(cid)
     except RuntimeError as e:
         return emit(PROGRAM, Outcome.could_not_look(str(e)))
 

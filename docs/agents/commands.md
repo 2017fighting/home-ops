@@ -377,11 +377,11 @@ it needs the admin password by environment; `auth_admin`'s is the operator's, ke
 token, never in git:
 
 ```bash
-# dry run: reports drift against the declaration, exit 1 if any
-VOIDAUTH_PASSWORD="$(sops -d <admin-secret> | sed -n 's/^password: //p')" \
-  uv run scripts/voidauth-bootstrap.py
-# close it
-VOIDAUTH_PASSWORD=… uv run scripts/voidauth-bootstrap.py --apply
+# the admin password lives OUTSIDE the repo, beside the PVE token — it is the operator's
+# credential, not the cluster's, and nothing in the cluster reads it
+export VOIDAUTH_PASSWORD="$(sops -d ~/.config/voidauth/admin.sops.yaml | sed -n 's/^password: //p')"
+uv run scripts/voidauth-bootstrap.py            # dry run: reports drift, exit 1 if any
+uv run scripts/voidauth-bootstrap.py --apply    # close it
 ```
 
 It logs in once and keeps the session in a cookie jar under `$TMPDIR` (VoidAuth puts every
@@ -390,10 +390,49 @@ editing a group or client in the UI, run the dry run: a UI edit the declaration 
 drift it names, and `--apply` reverts it.
 
 **The ProxyAuth Domains are the gate's table** (ADR-0091 D3) and are NOT in the script — they
-name hostnames, which change with the registry. Until the gate PR retires OPA the gate does not
-consult them; after it, the four rows are: one per `gated` hostname (lanraragi, neokikoeru,
-qbittorrent, syncthing), each with group `auth_admins` and `mfaRequired` on — the shape
-ADR-0085 D6 had. An undeclared hostname is a redirect to the forbidden page, never a pass.
+name hostnames, which change with the registry. They are rows in VoidAuth's database, written in
+the admin UI (Admin → ProxyAuth), and the gate consults them on EVERY request to the edge. The
+four rows the registry's `gated` names require:
+
+| Domain | Allowed Groups | MFA Required |
+| --- | --- | --- |
+| `lanraragi.<zone>/*` | `auth_admins` | yes |
+| `neokikoeru.<zone>/*` | `auth_admins` | yes |
+| `qbittorrent.<zone>/*` | `auth_admins` | yes |
+| `syncthing.<zone>/*` | `auth_admins` | yes |
+
+A `gated` registry row's `gateGroups` is the declaration these rows are held to. Every other
+hostname needs NO row: VoidAuth's own name is always let through (`request_to_self_url`), and an
+undeclared hostname gets a redirect to the forbidden page — which is why a row that is MISSING
+closes its name rather than opening it. **Create the four rows BEFORE the gate PR merges**; the
+moment `edge-ext-auth` points at VoidAuth an empty table is four dark names. Check what is live:
+
+```bash
+curl -sk -b "$JAR" https://auth.<zone>/api/admin/proxyauths | jq -r '.[] | "\(.domain)  groups=\(.groups|join(","))  mfa=\(.mfaRequired)"'
+```
+
+(the `$JAR` is the bootstrap script's session — `ls $TMPDIR/voidauth-bootstrap-*.cookies`.)
+
+**Before any Envoy Gateway upgrade: the patch is positional.** `infrastructure/edge/envoypatchpolicy.yaml`
+writes to `http_filters/0`, which is the edge's ext_authz filter only while exactly one
+`SecurityPolicy` carries `extAuth` and `EnvoyProxy.spec.filterOrder` is absent (check 4c pins
+both). An upgrade that changes how Envoy Gateway orders or names filters would move it, and the
+gate goes dark with nothing red. Read the live chain first:
+
+```bash
+POD=$(kubectl -n envoy-gateway-system get pod -l gateway.envoyproxy.io/owning-gateway-name=edge -o jsonpath='{.items[0].metadata.name}')
+kubectl -n envoy-gateway-system port-forward pod/$POD 19000:19000 &
+curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
+  | jq -r '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters | to_entries[] | "[\(.key)] \(.value.name)"'
+# expected: [0] envoy.filters.http.ext_authz/securitypolicy/networking/edge-ext-auth   [1] …router
+# and the headers really are on it:
+curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
+  | jq -c '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters[0].typed_config.http_service.authorization_request.headers_to_add'
+```
+
+A gated name answering **400** from `auth.<zone>` is the two headers not arriving: the patch
+(`kubectl -n networking get envoypatchpolicy -o jsonpath='{.items[*].status.conditions[*].message}'`),
+the switch (`enableEnvoyPatchPolicy` on the EnvoyGateway config), or the index (the chain above).
 
 **Signing keys** live in `pg`'s database, encrypted with `STORAGE_KEY`
 (`apps/voidauth/voidauth-secret.sops.yaml`). There is no rotation endpoint: VoidAuth's

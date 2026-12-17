@@ -119,8 +119,8 @@ def _gate_class_field(schema: RowSchema, field: str, value: object) -> RowProble
             f"declares edge: {value!r}, which is not a Gate Class — the four are "
             f"{' | '.join(gateclass.NAMES)} (CONTEXT.md 'Gate Class', ADR-0020, "
             f"`scripts/gateclass.py`), and nothing outside that set classifies the row — "
-            f"check 4c cannot decide its ext-auth requirement (`native`/`machine` vs "
-            f"`sso`/`gated`), so forward-auth alignment on that hostname goes unverified",
+            f"its ext-auth placement (`native`/`machine` vs `sso`/`gated`) and whether it "
+            f"may be published cannot be derived",
         )
     ]
 
@@ -228,7 +228,8 @@ def _mtls_field(schema: RowSchema, field: str, value: object) -> RowProblems:
 
 
 # A literal request path a Machine Hop may name: charset with no regex metacharacter, so
-# gatemodel can compare it with the anchored pattern the policy table writes.
+# nothing reads a path as a pattern; the ProxyAuth row's paths live in VoidAuth's database
+# (ADR-0091 D3; the runbook holds the table).
 MACHINE_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/")
 
 
@@ -259,8 +260,7 @@ def _machine_paths_field(schema: RowSchema, field: str, value: object) -> RowPro
                     f"declares {field} entry {path!r} — expected a LITERAL request path like "
                     f"`/ext` (leading slash, no regex metacharacter). `/` itself is refused: "
                     f"`^/$` exempts every request, so it would be a whole-name bypass wearing a "
-                    f"path's clothes, and check 4c would report the host as `gated` while "
-                    f"nothing of it is",
+                    f"path's clothes, while the registry row still says `gated`",
                 )
             )
             continue
@@ -268,9 +268,9 @@ def _machine_paths_field(schema: RowSchema, field: str, value: object) -> RowPro
             problems.append(
                 (
                     schema.label,
-                    f"declares {field} entry {path!r} twice — one hop, one entry; check 4c "
-                    f"compares the SET against the policy table's `resources:`, so a repeat is "
-                    f"noise that reads as two hops",
+                    f"declares {field} entry {path!r} twice — one hop, one entry; the "
+                    f"ProxyAuth row's paths are a set (ADR-0091 D3), so a repeat is noise that "
+                    f"reads as two hops",
                 )
             )
         seen.add(path)
@@ -313,7 +313,7 @@ GATE_GROUP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _gate_groups_field(schema: RowSchema, field: str, value: object) -> RowProblems:
-    """`gateGroups`: the Rauthy groups a `gated` row admits (ADR-0085 D6)."""
+    """`gateGroups`: the groups a `gated` row admits — the ProxyAuth row's groups (ADR-0091 D3)."""
     if not isinstance(value, list) or not value:
         return [
             (
@@ -381,15 +381,15 @@ ROW_FIELDS: dict[str, RowField] = {
         _gate_class_field,
         "the row's Gate Class (CONTEXT.md, ADR-0020 as amended by ADR-0051) — "
         "gated | sso | native | machine. It renders nothing in Kubernetes: the K8s side "
-        "is the `class` row in the gate's policy table (`apps/opa/configmap.yaml`, ADR-0085). Since "
+        "is VoidAuth's ProxyAuth Domain table, which is database state rather than a manifest "
+        "(ADR-0091 D3; the runbook holds the table). Since "
         "ADR-0051 it has no Cloudflare consequence either — the public surface is the "
         "row's `public` field, not its class",
         no_external_reader=(
             "no file outside the two templates reads `edge`, and none should: ADR-0051 retired "
             "its Cloudflare consequence (`terraform/cloudflare/locals.tf` derives nothing from "
-            "it), so the field's meaning survives in CONTEXT.md and `gateclass.py` and its one "
-            "remaining consequence — the gate's policy table, check 4c — is not rendered from a "
-            "row by either template"
+            "it), so the field's meaning survives in CONTEXT.md and `gateclass.py`, and the "
+            "row it describes is rendered by no template"
         ),
     ),
     "public": RowField(
@@ -433,38 +433,37 @@ ROW_FIELDS: dict[str, RowField] = {
         "extension dials with a bearer token). Legal on `edge: gated` only (`conjunction_problems` "
         "holds that half, because it needs the row): `sso`/`native`/`machine` are exempt whole, "
         "and a path rule on one of those halves an exemption that must be whole. It renders "
-        "NOTHING in Kubernetes and nothing else in this repo reads it as text — the policy "
-        "table's `paths` is written by hand in `apps/opa/configmap.yaml`, and "
-        "check 4c compares the two, which is the whole point of declaring it here",
+        "NOTHING in Kubernetes and nothing else in this repo reads it as text — the ProxyAuth "
+        "row's `paths` live in VoidAuth's database (ADR-0091 D3), which lint cannot read; the "
+        "runbook holds the table, and this field is the declaration it is held to",
         no_external_reader=(
-            "no file outside the two templates reads `machinePaths`, and none should: what it "
-            "describes is the OPA table's `paths`, which is hand-written config "
-            "rather than rendered from a row. The declaration exists so check 4c can weigh "
-            "the path-scoped exemption against something a reviewer agreed to (the same "
-            "shape `edge` has: a row field with no renderer and one consumer that compares it "
-            "with the policy table)"
+            "no file outside the two templates reads `machinePaths`, and none should: the "
+            "path-scoped exemptions it names belong to the ProxyAuth row's paths, which is "
+            "database state rather than anything rendered from a row (ADR-0091 D3). The "
+            "declaration exists so a reviewer can hold the runbook's rows to what the "
+            "registry agreed to"
         ),
     ),
     "gateGroups": RowField(
         _gate_groups_field,
-        "the gate's ADMISSION (ADR-0085 D6) — which Rauthy groups a `gated` name lets in, "
-        "checked by OPA against the ID token's `groups` claim. Mandatory on `edge: gated` "
+        "the gate's ADMISSION (ADR-0085 D6 as amended by ADR-0091 D3) — the groups a `gated` "
+        "name lets in, carried by the ProxyAuth row's groups (ADR-0091 D3); the runbook holds "
+        "the table. Mandatory on `edge: gated` "
         "(`conjunction_problems` holds that half, because it needs the row) and refused "
         "everywhere else. It is the shape Authelia's `subject:` rule had — and the value that "
         "reproduces it is `admins`, the operator's group, because `user:zhao` was the whole "
         "of that admission (`group:friends` was a template nothing instantiated) — and its "
         "absence was a hole: the gate asked only for a signed token, so a self-registered "
         "account in no group (Rauthy's `[user_registration] enable = true`) reached every "
-        "gated name by signing up. It renders NOTHING in Kubernetes — the policy table's "
-        "`groups` is written by hand in `apps/opa/configmap.yaml`, and check 4c compares "
-        "the two, exactly as `machinePaths`/`paths` are compared",
+        "gated name by signing up. It renders NOTHING in Kubernetes — the ProxyAuth row's "
+        "`groups` live in VoidAuth's database (ADR-0091 D3), which lint cannot read, and the "
+        "runbook holds the table",
         no_external_reader=(
             "no file outside the two templates reads `gateGroups`, and none should: what it "
-            "describes is the OPA table's `groups`, which is hand-written config rather than "
-            "anything rendered from a row. The declaration exists so check 4c can weigh the "
-            "admission OPA enforces against the one a reviewer agreed to (the same shape "
-            "`machinePaths` has: a row field with no renderer and one consumer that compares "
-            "it with the policy table)"
+            "describes is the ProxyAuth row's groups (ADR-0091 D3), which is database state "
+            "rather than anything rendered from a row. The declaration exists so a reviewer "
+            "can hold the runbook's rows to the admission the registry agreed to (the same "
+            "shape `machinePaths` has: a row field with no renderer)"
         ),
     ),
     "deps": RowField(
@@ -657,18 +656,17 @@ def _machine_paths_row_problems(schema: RowSchema, row: dict, served: Collection
                 f"a GATED name leaves out of Ext Auth, so it belongs to `gated` alone (the one "
                 f"class whose ext-auth column is `none`). On `sso`/`native`/`machine` the name "
                 f"is already exempt whole, and a path-scoped rule there halves an exemption "
-                f"that must be whole — check 4c reports exactly that. Give the row "
-                f"`edge: gated`, or drop the field",
+                f"that must be whole. Give the row `edge: gated`, or drop the field",
             )
         )
     if not served:
         problems.append(
             (
                 schema.label,
-                f"declares machinePaths but no route hostname derives from it — check 4c "
-                f"weighs the hop against the hostname `apps/{row.get('name')}/httproute.yaml` "
-                f"serves, so with that file missing, untracked or empty nothing compares with "
-                f"the policy table and the declared hop is a claim nobody checks",
+                f"declares machinePaths but no route hostname derives from it — the hop is "
+                f"stated per HOSTNAME in the ProxyAuth row (ADR-0091 D3; the runbook holds the "
+                f"table), so with `apps/{row.get('name')}/httproute.yaml` missing, untracked "
+                f"or empty the declared hop names a host nothing serves",
             )
         )
     return problems
@@ -724,11 +722,11 @@ def _gate_groups_row_problems(schema: RowSchema, row: dict, served: Collection[s
         problems.append(
             (
                 schema.label,
-                "is `edge: gated` but declares no gateGroups — the policy table's row for it "
-                "must name the groups it admits, and an admission nothing declared is the "
-                "state ADR-0085 D6 closed: the gate then asks for a signed token and admits "
-                "every account that can sign in, self-registered included. Write "
-                "`gateGroups: [admins]`",
+                "is `edge: gated` but declares no gateGroups — the ProxyAuth row's groups "
+                "(ADR-0091 D3; the runbook holds the table) are the admission, and an "
+                "admission nothing declared is the state ADR-0085 D6 closed: the gate then "
+                "asks for a signed token and admits every account that can sign in, "
+                "self-registered included. Write `gateGroups: [admins]`",
             )
         )
     if "gateGroups" in row and not gated:
@@ -737,9 +735,9 @@ def _gate_groups_row_problems(schema: RowSchema, row: dict, served: Collection[s
                 schema.label,
                 f"declares gateGroups on edge: {row.get('edge')!r} — the gate's ADMISSION "
                 f"belongs to `gated` alone: `sso`/`native`/`machine` names are not asked by "
-                f"Ext Auth at all, so a group list here names a condition nothing in "
-                f"apps/opa/configmap.yaml reads (check 4c refuses the row for the same "
-                f"reason). Give the row `edge: gated`, or drop the field",
+                f"Ext Auth at all, so a group list here names a condition the ProxyAuth row "
+                f"for that name will not carry (ADR-0091 D3). Give the row `edge: gated`, "
+                f"or drop the field",
             )
         )
     if "gateGroups" in row and not served:
@@ -747,9 +745,9 @@ def _gate_groups_row_problems(schema: RowSchema, row: dict, served: Collection[s
             (
                 schema.label,
                 f"declares gateGroups but no route hostname derives from it — the admission "
-                f"is stated per HOSTNAME in apps/opa/configmap.yaml's hosts.json, so with "
-                f"`apps/{row.get('name')}/httproute.yaml` missing, untracked or empty the list "
-                f"admits nobody while the row claims it (check 4c cannot see a host either)",
+                f"is stated per HOSTNAME in the ProxyAuth row (ADR-0091 D3; the runbook holds "
+                f"the table), so with `apps/{row.get('name')}/httproute.yaml` missing, "
+                f"untracked or empty the list admits nobody while the row claims it",
             )
         )
     return problems

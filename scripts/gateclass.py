@@ -23,10 +23,10 @@ Nothing else lives here: no repository read, no path, no `Finding`, no sentence,
 all beyond the standard library. A fifth class is one row here plus whatever each file needs,
 which is the point.
 
-WHAT IT DOES NOT DECIDE. It reads no file: whether the ext-auth column agrees with the policy
-table is a comparison (check 4c), not a table. Nor is it a policy: it
-says where a name is PLACED, never who may reach it (that is Ext Auth's, decided by the
-policy table row's `groups` and `policy.rego` — ADR-0085).
+WHAT IT DOES NOT DECIDE. It reads no file: the gate's policy table is VoidAuth's ProxyAuth
+Domain table, database state this repo cannot read (ADR-0091 D3), and the runbook holds the
+rows. Nor is it a policy: it says where a name is PLACED, never who may reach it (that is
+Ext Auth's business, decided by the ProxyAuth row's groups).
 
 WHY THE TWO BYPASS CLASSES ARE NOT ONE. `native` and `machine` agree on both columns and they
 stay two rows because they differ in the one fact the gates cannot see: whether somebody signs
@@ -47,8 +47,9 @@ class ExtAuth(Enum):
 
     Two values: a class either carries no `ext_authz` placement at all (the gate never asks)
     or it does (and then the edge's ext-auth policy asks on every request, which is the gate
-    the class is paying for). Since ADR-0085 the placement is Envoy's and the decision is
-    OPA's, whose table (`apps/opa/configmap.yaml`) states a bypass per hostname.
+    the class is paying for). Since ADR-0091 the placement is Envoy's `extAuth.http` and the
+    decision is VoidAuth's ProxyAuth, whose Domain table lives in its database (the runbook
+    holds the rows).
     """
 
     NONE = "none"  # no bypass row: the request is authorized by the gate

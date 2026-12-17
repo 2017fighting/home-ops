@@ -1,32 +1,35 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
-# THE GATE (ADR-0030 D3 -> ADR-0085). One Gateway-scoped object: every route attached to
-# the edge is challenged by the ext_authz backend it names, so an app opts OUT through
-# the ONE policy table instead of opting in — the inversion ADR-0020 introduced and this
-# object preserves (a per-route SecurityPolicy used to mean the old 5-of-28 hand-mounted
-# shape).
+# THE GATE (ADR-0030 D3 → ADR-0085 → ADR-0091 D3). One Gateway-scoped object: every route
+# attached to the edge is challenged by the ext_authz backend it names, so an app opts OUT
+# through VoidAuth's ProxyAuth table instead of opting in — the inversion ADR-0020 introduced
+# and every gate since has preserved.
 #
-# WHO ANSWERS SINCE ADR-0085: OPA (apps/opa), over `extAuth.grpc` at opa:9191. Its
-# decision comes from `apps/opa/configmap.yaml` (policy.rego + hosts.json): one row per
-# hostname, `gated` asks for an identity, everything else bypasses, an undeclared host
-# is denied. The previous answer was Casdoor's `/api/forward-auth` over `extAuth.http`
-# (ADR-0078) reached through the ADR-0079 fork — the grpc backend is why that fork is no
-# longer needed: OPA reads host/path from the subrequest Envoy actually sends.
+# WHO ANSWERS SINCE ADR-0091: VoidAuth itself, at /api/authz/forward-auth over
+# `extAuth.http`. It identifies the session cookie, matches the hostname against its ProxyAuth
+# Domain table (database state — the runbook states the rows), checks the row's groups, and
+# answers 200 or a 302 to its own login. One component replaced the three ADR-0085 had: the
+# `edge` OIDC client (Envoy's oauth2 filter), OPA's Rego + hosts.json, and the four per-route
+# `gate-oidc` SecurityPolicies — all deleted in the same PR as this change, and
+# `EnvoyProxy.spec.filterOrder` with them.
 #
-# THE ROUTE-LEVEL HALF: the four `gated` names carry their own SecurityPolicy beside
-# their HTTPRoute (apps/<app>/securitypolicy.yaml) — a route-scoped policy OVERRIDES
-# this Gateway-scoped one (measured: "Overridden by other securityPolicies for these
-# routes"), so each carries this `extAuth` block again plus the `oidc` login. That is
-# why `headersToExtAuth` here and there must agree, and check 4c asserts it.
+# THE TWO HEADERS VOIDAUTH NEEDS AND ENVOY DOES NOT SEND. VoidAuth reads x-forwarded-proto,
+# x-forwarded-host and x-forwarded-uri and answers 400 without the first two
+# (server/routes/api.ts). Envoy's ext_authz subrequest carries Host, Path and x-forwarded-proto
+# but synthesises no X-Forwarded-Host/Uri, `headersToExtAuth` only copies what the client sent,
+# and Envoy Gateway exposes no request-side `headers_to_add` (issue #7703). So
+# `envoypatchpolicy.yaml` beside this file adds the two through the one field that reaches the
+# subrequest — `http_service.authorization_request.headers_to_add`, with Envoy's own
+# `%REQ(HOST)%` / `%REQ(X-ENVOY-ORIGINAL-PATH?)%` command operators. Authelia never needed this
+# because it falls back to Host on its own; Casdoor needed a fork for it (ADR-0079); VoidAuth is
+# offered the fallback upstream (2017fighting/voidauth#1), and the patch is deleted the day a
+# release carries it.
 #
-# `x-id-token` in `headersToExtAuth` is load-bearing: Envoy's oidc filter forwards the
-# ID token on that header (`forwardIDToken`, in the gated policy) and ext_authz runs
-# AFTER the oauth2 filter (`EnvoyProxy.spec.filterOrder`), so it is the identity OPA
-# verifies. Drop the header and every gated request is denied (or, worse, denied as
-# anonymous) with nothing red anywhere.
+# `headersToBackend` carries VoidAuth's Trusted Header SSO values (Remote-User/Email/Name/Groups)
+# to the apps; none consumes them today, and they are here because a forward-auth that drops
+# the identity it just proved is half a gate.
 #
-# `cookie` is still the session; `x-forwarded-for` is the client (ADR-0019 §4a's
-# collapse). `accept` / `authorization` / `proxy-authorization` ride along as before.
+# `cookie` is the session; `x-forwarded-for` is the client (ADR-0019 §4a's collapse).
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -38,10 +41,10 @@ spec:
       kind: Gateway
       name: edge
   extAuth:
-    # Fail CLOSED. Envoy Gateway's default is already false; it is written down because
-    # a gate that opens when the auth server is down is the one default nobody should
-    # have to infer from an API reference (measured under ADR-0078: killing the auth pod
-    # turns the edge 503, while already-issued OIDC tokens keep working).
+    # Fail CLOSED. Envoy Gateway's default is already false; it is written down because a gate
+    # that opens when the directory is down is the one default nobody should have to infer from
+    # an API reference (measured under ADR-0078 and ADR-0085: killing the auth backend turns the
+    # edge 503 while already-issued sessions keep nothing, because there is no second gate).
     failOpen: false
     headersToExtAuth:
       - accept
@@ -50,13 +53,17 @@ spec:
       - proxy-authorization
       - x-forwarded-proto
       - x-forwarded-for
-      - x-id-token
-    grpc:
+    http:
       backendRefs:
-        # Reaching opa cross-namespace needs the ReferenceGrant in `opa`
-        # (apps/opa/referencegrant.yaml); without it the policy is Accepted=False,
-        # Envoy answers 500 on every route it holds, and the message lives only in
-        # the controller's log.
-        - name: opa
-          namespace: opa
-          port: 9191
+        # Reaching voidauth cross-namespace needs the ReferenceGrant in `voidauth`
+        # (apps/voidauth/referencegrant.yaml); without it the policy is Accepted=False, Envoy
+        # answers 500 on every route it holds, and the message lives only in the controller's log.
+        - name: voidauth
+          namespace: voidauth
+          port: 3000
+      path: /api/authz/forward-auth
+      headersToBackend:
+        - Remote-User
+        - Remote-Email
+        - Remote-Name
+        - Remote-Groups

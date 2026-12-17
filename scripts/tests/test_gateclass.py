@@ -28,7 +28,6 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import gateclass  # noqa: E402
-import gatemodel  # noqa: E402
 from harness import module_imports, module_symbols, non_docstring_strings  # noqa: E402
 import hostclass  # noqa: E402
 import yamlio  # noqa: E402
@@ -296,14 +295,6 @@ class RealFilesTest(unittest.TestCase):
                 out.setdefault(classified.klass.name, set()).add(host)
         return out
 
-    def hosts_table(self) -> dict[str, dict]:
-        """The OPA policy table (ADR-0085): {host: {"class", "paths"}} from the real file."""
-        doc = yamlio.load((REPO / "apps/opa/configmap.yaml").read_text(encoding="utf-8"))
-        rows, msgs = gatemodel.read_opa_hosts(doc)
-        self.assertEqual(msgs, [], "the real policy table must read clean")
-        assert rows is not None
-        return rows
-
     def test_a_public_row_is_legal_and_exercised(self):
         """The `public` field against the real rows: at least one, and its class may publish."""
         rows = self.registry_rows()
@@ -322,51 +313,21 @@ class RealFilesTest(unittest.TestCase):
             ["agent-swarm-webhook", "flux-webhook", "immich", "vaultwarden"],
         )
 
-    def test_the_ext_auth_column_is_what_the_real_policy_table_says(self):
-        """Assert `gateclass.ROWS` matches the real `hosts.json` per Gate Class.
-
-        A `gated` row that declares `machinePaths` (ADR-0061, CONTEXT.md "Machine Hop") is the
-        one case the two columns do not settle alone: its hostname is exempt on the declared
-        paths and gated everywhere else, which the table states as `paths`.
-        """
-        table = self.hosts_table()
-        gate = self.gate()
-        seen: set[str] = set()
-        for name, row in self.registry_rows().items():
-            klass = gateclass.row(row.get("edge"))
-            if klass is None:
-                continue
-            served = gate.hosts_of(name)
-            if not served:
-                continue
-            seen.add(klass.name)
-            hops = tuple(row.get("machinePaths") or ())
-            for host in sorted(served):
-                entry = table.get(host)
-                self.assertIsNotNone(entry, (klass.name, host))
-                expected = "gated" if klass.ext_auth is gateclass.ExtAuth.NONE else "bypass"
-                self.assertEqual(entry["class"], expected, (klass.name, host, entry))
-                if klass.ext_auth is gateclass.ExtAuth.NONE:
-                    self.assertEqual(tuple(entry["paths"]), hops, (klass.name, host, entry))
-                    self.assertEqual(tuple(entry["groups"]), tuple(row.get("gateGroups") or ()), (klass.name, host))
-        for row in gateclass.ROWS:
-            self.assertIn(row.name, seen, f"no real route hostname for class {row.name} — the control is vacuous")
-
     def test_the_real_admission_is_the_operator_group_not_every_account(self):
         """ADR-0085 D6 as amended by ADR-0091 D5, against the REAL rows: the four gated names admit
         `auth_admins`, and nobody else.
 
-        Pinned, because all three failure directions are quiet. The first is the hole the rule
-        closed — `gateGroups` dropped, leaving the Rego asking only for a signed token, so a
+        The declaration is all lint can weigh now: VoidAuth's ProxyAuth Domain table is database
+        state (ADR-0091 D3) and the runbook holds the rows, so the registry declaration is what
+        is pinned here. Both failure directions are quiet. The first is the hole the rule closed
+        — `gateGroups` dropped, leaving the gate asking only for a signed token, so a
         self-registered account in no group walks into every gated name. The second is any other
         group: Authelia ended in `subject: user:zhao` and Casdoor's `gate` permission was
         `users: [people/zhao]`, so the old admission was ONE person, and `group:friends` was a
         template that was never instantiated — putting a wider group here opens four of the
         operator's private services (a download client, a manga library, an audio library, file
         sync) to everyone in it. `auth_admins` is that one person in VoidAuth's vocabulary, and
-        it is NOT `autoAssign` (ADR-0091 D5), which is what keeps a signup out of these names. The
-        third is the list drifting off the table: check 4c compares the two, which is what this
-        list is the second half of.
+        it is NOT `autoAssign` (ADR-0091 D5), which is what keeps a signup out of these names.
         """
         rows = self.registry_rows()
         gated = {
@@ -378,11 +339,6 @@ class RealFilesTest(unittest.TestCase):
         self.assertEqual(sorted(gated), ["lanraragi", "neokikoeru", "qbittorrent", "syncthing"])
         for name, groups in gated.items():
             self.assertEqual(groups, ["auth_admins"], f"{name} admits {groups!r}")
-
-        table = self.hosts_table()
-        for host, entry in table.items():
-            if entry["class"] == "gated":
-                self.assertEqual(tuple(entry["groups"]), ("auth_admins",), host)
 
     def test_every_class_the_real_rows_use_is_a_row_of_the_table(self):
         """Every class in the registries is in `gateclass.NAMES` and every row is exercised."""

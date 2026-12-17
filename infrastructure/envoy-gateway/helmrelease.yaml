@@ -37,6 +37,17 @@ spec:
   # this CRD set is ~2.9 MiB and a Helm release Secret is capped at 1 MiB), and the
   # Kustomization-level `deps` orders that row before this one.
   values:
+    # `extensionApis.enableEnvoyPatchPolicy` (ADR-0091 D4): off by default because anyone who
+    # can write that CRD can inject arbitrary proxy configuration. It is on for ONE patch —
+    # `infrastructure/edge/envoypatchpolicy.yaml`, the two X-Forwarded-* headers VoidAuth's
+    # forward-auth needs and Envoy does not synthesise — and the chart keeps the switch here so
+    # an Envoy Gateway upgrade cannot lose it. The mitigations Envoy Gateway asks for reduce to
+    # "who can write Flux" on a single-tenant cluster; the fragile part is the patch's positional
+    # path, which lint 4c pins from the repo side.
+    config:
+      envoyGateway:
+        extensionApis:
+          enableEnvoyPatchPolicy: true
     crds:
       # INSTALL-ONLY here, and unusable at this size; the repository row owns them.
       enabled: false

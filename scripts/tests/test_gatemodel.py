@@ -1,16 +1,16 @@
 """The Gate Model's contract (`scripts/gatemodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `gatemodel.diagnose(...)` and the per-check pure entry points over `HostClasses`,
-`HTTPRoute` docs, `SecurityPolicy`, `ClientTrafficPolicy` and the OPA hosts table, without
-`FixtureTree` or `Snapshot`. (The Casdoor Site/Application/Permission readers retired with
-Casdoor on 2026-12-16.)
+`HTTPRoute` docs, `SecurityPolicy`, `ClientTrafficPolicy`, the forwarded-header
+`EnvoyPatchPolicy` and the EnvoyGateway chart text, without `FixtureTree` or `Snapshot`.
+(The policy table is VoidAuth's ProxyAuth Domain table — database state the model cannot
+read; the gate shape and the runbook are what lint can weigh, ADR-0091 D3.)
 
 Usage: uv run scripts/tests/test_gatemodel.py   (a stage of validate:checks)
 """
 
 from __future__ import annotations
 
-import json
 import pathlib
 import sys
 import unittest
@@ -43,38 +43,12 @@ def _gate(
     )
 
 
-# The Rego's two load-bearing mentions (ADR-0085 D6): check 4c asserts the policy READS the
-# table's `groups`, so every fixture ConfigMap carries a stub that names both sides. It is a
-# mention check, not an evaluation — these tests never run OPA.
-REGO_GROUPS = (
-    "package envoy.authz\n"
-    "permitted if { row.class == \"bypass\" }\n"
-    "permitted if { row.class == \"gated\"; some g in row.groups; some held in claims.groups; g == held }\n"
-)
-
-
-def _hosts_cm(rows: dict[str, str], *, groups: list[str] | None = None) -> dict:
-    """The OPA policy ConfigMap with a hosts table (host -> "gated" | "bypass")."""
-    hosts = {}
-    for host, klass in rows.items():
-        entry: dict = {"class": klass}
-        if klass == "gated":
-            entry["paths"] = []
-            entry["groups"] = ["friends"] if groups is None else groups
-        hosts[host] = entry
-    return {
-        "apiVersion": "v1",
-        "kind": "ConfigMap",
-        "metadata": {"name": "opa-policy", "namespace": "opa"},
-        "data": {"policy.rego": REGO_GROUPS, "hosts.json": json.dumps({"hosts": hosts})},
-    }
-
-
 def _green_sp() -> dict:
+    """A SecurityPolicy that satisfies the ADR-0091 gate: fail-closed HTTP to VoidAuth."""
     return {
         "apiVersion": "gateway.envoyproxy.io/v1alpha1",
         "kind": "SecurityPolicy",
-        "metadata": {"name": "edge", "namespace": "networking"},
+        "metadata": {"name": "edge-ext-auth", "namespace": "networking"},
         "spec": {
             "targetRefs": [{"kind": "Gateway", "name": "edge"}],
             "extAuth": {
@@ -84,14 +58,49 @@ def _green_sp() -> dict:
                     "authorization",
                     "x-forwarded-for",
                     "x-forwarded-proto",
-                    "x-id-token",
                 ],
-                "grpc": {
-                    "backendRefs": [{"name": "opa", "namespace": "opa", "port": 9191}],
+                "http": {
+                    "backendRefs": [{"name": "voidauth", "namespace": "voidauth", "port": 3000}],
+                    "path": "/api/authz/forward-auth",
+                    "headersToBackend": [
+                        "Remote-User",
+                        "Remote-Email",
+                        "Remote-Name",
+                        "Remote-Groups",
+                    ],
                 },
             },
         },
     }
+
+
+def _green_epp() -> dict:
+    """The EnvoyPatchPolicy that supplies VoidAuth's two X-Forwarded-* headers (ADR-0091 D4)."""
+    return {
+        "apiVersion": "gateway.envoyproxy.io/v1alpha1",
+        "kind": "EnvoyPatchPolicy",
+        "metadata": {"name": "ext-auth-forwarded-headers", "namespace": "networking"},
+        "spec": {
+            "targetRef": {"kind": "Gateway", "name": "edge"},
+            "type": "JSONPatch",
+            "jsonPatches": [
+                {
+                    "name": gatemodel.PATCH_LISTENER,
+                    "operation": {
+                        "op": "add",
+                        "path": gatemodel.PATCH_PATH,
+                        "value": [
+                            {"name": "x-forwarded-host", "value": "%REQ(HOST)%"},
+                            {"name": "x-forwarded-uri", "value": "%REQ(X-ENVOY-ORIGINAL-PATH?)%"},
+                        ],
+                    },
+                }
+            ],
+        },
+    }
+
+
+_GREEN_CHART = "config:\n  envoyGateway:\n    extensionApis:\n      enableEnvoyPatchPolicy: true\n"
 
 
 def _green_ctp() -> dict:
@@ -151,11 +160,10 @@ class GateModelTest(unittest.TestCase):
             [_green_route()],
             _green_sp(),
             _green_ctp(),
-            opa_table_doc=_hosts_cm({"spine.example.com": "bypass", "flux-webhook.example.com": "bypass"}),
-            envoy_proxy_doc={
-                "spec": {"filterOrder": [{"name": "envoy.filters.http.oauth2", "before": "envoy.filters.http.ext_authz"}]}
-            },
-            gated_policies={},
+            envoy_patch_policy_doc=_green_epp(),
+            envoy_proxy_doc={"spec": {}},
+            security_policy_docs={"infrastructure/edge/securitypolicy.yaml": _green_sp()},
+            envoy_gateway_chart_text=_GREEN_CHART,
         )
         self.assertEqual(diags, (), diags)
 
@@ -193,7 +201,9 @@ class GateModelTest(unittest.TestCase):
         )
         self.assertIn(
             "`spec` is int",
-            gatemodel.diagnose_gate_policy({"kind": "SecurityPolicy", "metadata": {"namespace": "networking"}, "spec": 7})[0],
+            gatemodel.diagnose_gate_policy(
+                {"kind": "SecurityPolicy", "metadata": {"namespace": "networking"}, "spec": 7}
+            )[0],
         )
 
         bad_targets = _green_sp()
@@ -208,241 +218,153 @@ class GateModelTest(unittest.TestCase):
 
         bad_headers = _green_sp()
         bad_headers["spec"]["extAuth"]["failOpen"] = True
-        bad_headers["spec"]["extAuth"]["grpc"]["backendRefs"] = [7]
+        bad_headers["spec"]["extAuth"]["http"]["backendRefs"] = [7]
         bad_headers["spec"]["extAuth"]["headersToExtAuth"] = ["cookie", 7]
         joined = "\n".join(gatemodel.diagnose_gate_policy(bad_headers))
         self.assertIn("extAuth.failOpen must be present and false", joined)
-        self.assertIn("`extAuth.grpc.backendRefs[0]` is int", joined)
+        self.assertIn("`extAuth.http.backendRefs[0]` is int", joined)
         self.assertIn("`extAuth.headersToExtAuth[1]` is int", joined)
 
+        # The ADR-0085 shape is refused: the gate is HTTP to VoidAuth now, not gRPC to OPA.
+        grpc_shape = _green_sp()
+        grpc_shape["spec"]["extAuth"]["grpc"] = {
+            "backendRefs": [{"name": "opa", "namespace": "opa", "port": 9191}]
+        }
+        msgs = gatemodel.diagnose_gate_policy(grpc_shape)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("extAuth.grpc is the ADR-0085 shape", msgs[0])
+
         wrong_backend = _green_sp()
-        wrong_backend["spec"]["extAuth"]["grpc"]["backendRefs"] = [
+        wrong_backend["spec"]["extAuth"]["http"]["backendRefs"] = [
             {"name": "casdoor", "namespace": "casdoor", "port": 8000}
         ]
-        wrong_backend["spec"]["extAuth"]["headersToExtAuth"] = ["cookie"]
-        joined = "\n".join(gatemodel.diagnose_gate_policy(wrong_backend))
-        self.assertIn("must reach opa/opa:9191", joined)
-        self.assertIn("missing 'x-id-token'", joined)
-
-        old_shape = _green_sp()
-        old_shape["spec"]["extAuth"]["http"] = {"path": "/api/forward-auth"}
-        self.assertIn(
-            "extAuth.http is the pre-ADR-0085 shape",
-            "\n".join(gatemodel.diagnose_gate_policy(old_shape)),
-        )
-
-    def test_hosts_table_against_the_registry_edge_column(self):
-        gate = _gate(
-            apps={
-                "spine": {"name": "spine", "edge": "sso"},
-                "lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]},
-            },
-            pivot={},
-            routes={"spine": ["spine.example.com"], "lounge": ["lounge.example.com"]},
-        )
-        good = _hosts_cm({"spine.example.com": "bypass", "lounge.example.com": "gated"})
-        self.assertEqual(gatemodel.diagnose_hosts_table(gate, good), ())
-
-        missing = _hosts_cm({"spine.example.com": "bypass"})
-        msgs = gatemodel.diagnose_hosts_table(gate, missing)
+        msgs = gatemodel.diagnose_gate_policy(wrong_backend)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("no row for lounge.example.com", msgs[0])
-        self.assertIn("fail-closed", msgs[0])
+        self.assertIn("must reach voidauth/voidauth:3000", msgs[0])
 
-        wrong_class = _hosts_cm({"spine.example.com": "gated", "lounge.example.com": "gated"})
-        msgs = gatemodel.diagnose_hosts_table(gate, wrong_class)
+        wrong_path = _green_sp()
+        wrong_path["spec"]["extAuth"]["http"]["path"] = "/api/authz/auth-request"
+        msgs = gatemodel.diagnose_gate_policy(wrong_path)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("spine.example.com is class sso", msgs[0])
-        self.assertIn("not 'bypass'", msgs[0])
+        self.assertIn("extAuth.http.path must be '/api/authz/forward-auth'", msgs[0])
 
-        stray = _hosts_cm(
-            {"spine.example.com": "bypass", "lounge.example.com": "gated", "ghost.example.com": "bypass"}
-        )
-        msgs = gatemodel.diagnose_hosts_table(gate, stray)
+        missing_trusted = _green_sp()
+        missing_trusted["spec"]["extAuth"]["http"]["headersToBackend"] = [
+            "Remote-User",
+            "Remote-Email",
+            "Remote-Name",
+        ]
+        msgs = gatemodel.diagnose_gate_policy(missing_trusted)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("ghost.example.com, which no HTTPRoute serves", msgs[0])
+        self.assertIn("headersToBackend is missing ['Remote-Groups']", msgs[0])
 
-        self.assertIn("is missing", gatemodel.diagnose_hosts_table(gate, None)[0])
-        self.assertIn("does not parse", gatemodel.diagnose_hosts_table(gate, {"data": {"hosts.json": "{"}})[0])
-
-    def test_the_admission_is_a_group_list_on_both_sides(self):
-        """ADR-0085 D6: a gated row admits GROUPS, and the registry row declares the same list.
-
-        The hole this closes is the one the rule before it left open: `claims` alone admits
-        any account that can sign in, and Rauthy's self-service registration means that is a
-        stranger with a new password.
-        """
-        gate = _gate(
-            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]}},
-            pivot={},
-            routes={"lounge": ["lounge.example.com"]},
-        )
-        self.assertEqual(gatemodel.diagnose_hosts_table(gate, _hosts_cm({"lounge.example.com": "gated"})), ())
-
-        # A gated row with no `groups`: the Rego rule is undefined and nobody can enter.
-        no_groups = _hosts_cm({"lounge.example.com": "gated"})
-        no_groups["data"]["hosts.json"] = json.dumps(
-            {"hosts": {"lounge.example.com": {"class": "gated", "paths": []}}}
-        )
-        msgs = gatemodel.diagnose_hosts_table(gate, no_groups)
-        # Two: the missing key, and the drift it leaves against the row's declaration.
-        self.assertEqual(len(msgs), 2, msgs)
-        self.assertIn("`hosts[\'lounge.example.com\'].groups` is None", msgs[0])
-        self.assertIn("self-registered", msgs[0])
-
-        # An EMPTY list is the hole itself, refused at the table rather than trusted.
-        empty = _hosts_cm({"lounge.example.com": "gated"}, groups=[])
-        msgs = gatemodel.diagnose_hosts_table(gate, empty)
-        self.assertEqual(len(msgs), 2, msgs)
-        self.assertIn("NON-EMPTY list", msgs[0])
-
-        # The table and the row disagree: OPA enforces one list, a reviewer agreed to another.
-        drifted = _hosts_cm({"lounge.example.com": "gated"}, groups=["admins"])
-        msgs = gatemodel.diagnose_hosts_table(gate, drifted)
+        missing_cookie = _green_sp()
+        missing_cookie["spec"]["extAuth"]["headersToExtAuth"] = [
+            "authorization",
+            "x-forwarded-for",
+            "x-forwarded-proto",
+        ]
+        msgs = gatemodel.diagnose_gate_policy(missing_cookie)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("admits groups ['admins'] but its registry row declares gateGroups ['friends']", msgs[0])
+        self.assertIn("headersToExtAuth is missing 'cookie'", msgs[0])
 
-        # A `bypass` row asking for groups names a condition nothing reads (the class still
-        # has to agree, so the fixture row stays `gated`-shaped apart from the key).
-        bypass_groups = _hosts_cm({"lounge.example.com": "gated"})
-        bypass_groups["data"]["hosts.json"] = json.dumps(
-            {"hosts": {"lounge.example.com": {"class": "bypass", "groups": ["friends"]}}}
-        )
-        msgs = gatemodel.diagnose_hosts_table(gate, bypass_groups)
-        self.assertEqual(len(msgs), 2, msgs)
-        self.assertIn("is a `bypass` row and carries `groups`", msgs[0])
-        self.assertIn("is class gated but its row says 'bypass'", msgs[1])
+        # x-id-token is NOT required any more: VoidAuth reads the session cookie itself.
+        no_id_token = _green_sp()
+        self.assertNotIn("x-id-token", no_id_token["spec"]["extAuth"]["headersToExtAuth"])
+        self.assertEqual(gatemodel.diagnose_gate_policy(no_id_token), ())
 
-        # A row with no `gateGroups` at all versus a table that has one.
-        unadmitted = _gate(
-            apps={"lounge": {"name": "lounge", "edge": "gated"}},
-            pivot={},
-            routes={"lounge": ["lounge.example.com"]},
-        )
-        msgs = gatemodel.diagnose_hosts_table(unadmitted, _hosts_cm({"lounge.example.com": "gated"}))
+        open_gate = _green_sp()
+        open_gate["spec"]["extAuth"]["failOpen"] = True
+        msgs = gatemodel.diagnose_gate_policy(open_gate)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("declares gateGroups []", msgs[0])
+        self.assertIn("extAuth.failOpen must be present and false", msgs[0])
 
-    def test_the_rego_must_read_the_table_groups(self):
-        """A `groups` list nothing reads is a gate that admits everyone, stated in data."""
-        gate = _gate(
-            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]}},
-            pivot={},
-            routes={"lounge": ["lounge.example.com"]},
-        )
-        doc = _hosts_cm({"lounge.example.com": "gated"})
-        doc["data"]["policy.rego"] = "package envoy.authz\npermitted if { row.class == \"gated\"; claims }\n"
-        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+    def test_the_patch_adds_the_two_headers_voidauth_needs(self):
+        msgs = gatemodel.diagnose_forwarded_headers_patch(None)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("never reads row.groups and claims.groups", msgs[0])
-        self.assertIn("decorative", msgs[0])
+        self.assertIn("envoypatchpolicy.yaml is missing", msgs[0])
 
-        del doc["data"]["policy.rego"]
-        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+        wrong_listener = _green_epp()
+        wrong_listener["spec"]["jsonPatches"][0]["name"] = "networking/edge/other"
+        msgs = gatemodel.diagnose_forwarded_headers_patch(wrong_listener)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("`data['policy.rego']` is empty or absent", msgs[0])
+        self.assertIn("no jsonPatch targets listener", msgs[0])
 
-    def test_the_jwks_request_uses_keys_this_opa_accepts(self):
-        """The defect that made the gate 403 for everyone: `cache_duration` is not a v1 key.
-
-        Measured 2026-12-16 against opa 1.23.2 — `http.send` answers
-        `eval_type_error: … invalid request parameters(s): {"cache_duration"}` with
-        `status_code: 0`, and the policy's `raise_error: false` swallows it, so the JWKS never
-        loads and every gated host denies. A mention check, like the group one.
-        """
-        gate = _gate(
-            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["admins"]}},
-            pivot={},
-            routes={"lounge": ["lounge.example.com"]},
-        )
-        doc = _hosts_cm({"lounge.example.com": "gated"}, groups=["admins"])
-
-        # Both keys wrong at once: the v0 name, and `force_cache` with no duration.
-        doc["data"]["policy.rego"] = (
-            'package envoy.authz\n'
-            'jwks := body if { r := http.send({"url": u, "cache": true, "force_cache": true, '
-            '"cache_duration": "300s", "raise_error": false}); body := r.body }\n'
-            'permitted if { some g in row.groups; some h in claims.groups; g == h }\n'
-        )
-        msgs = gatemodel.diagnose_hosts_table(gate, doc)
-        self.assertEqual(len(msgs), 2, msgs)
-        self.assertIn('passes `"cache_duration"` to http.send', msgs[0])
-        self.assertIn("403 to everybody", msgs[0])
-        self.assertIn("'force_cache' set but 'force_cache_duration_seconds'", msgs[1])
-
-        doc["data"]["policy.rego"] = (
-            'package envoy.authz\n'
-            'jwks := body if { r := http.send({"url": u, "force_cache": true, "raise_error": false}); body := r.body }\n'
-            'permitted if { some g in row.groups; some h in claims.groups; g == h }\n'
-        )
-        msgs = gatemodel.diagnose_hosts_table(gate, doc)
+        wrong_path = _green_epp()
+        wrong_path["spec"]["jsonPatches"][0]["operation"]["path"] = "/filter_chains/0"
+        msgs = gatemodel.diagnose_forwarded_headers_patch(wrong_path)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("'force_cache' set but 'force_cache_duration_seconds'", msgs[0])
+        self.assertIn("no jsonPatch targets listener", msgs[0])
 
-        doc["data"]["policy.rego"] = (
-            'package envoy.authz\n'
-            'jwks := body if { r := http.send({"url": u, "force_cache": true, '
-            '"force_cache_duration_seconds": 300, "raise_error": false}); body := r.body }\n'
-            'permitted if { some g in row.groups; some h in claims.groups; g == h }\n'
-        )
-        self.assertEqual(gatemodel.diagnose_hosts_table(gate, doc), ())
-
-    def test_filter_order_put_oauth2_before_ext_authz(self):
-        good = {"spec": {"filterOrder": [{"name": "envoy.filters.http.oauth2", "before": "envoy.filters.http.ext_authz"}]}}
-        self.assertEqual(gatemodel.diagnose_filter_order(good), ())
-        missing = {"spec": {}}
-        msgs = gatemodel.diagnose_filter_order(missing)
+        replaced = _green_epp()
+        replaced["spec"]["jsonPatches"][0]["operation"]["op"] = "replace"
+        msgs = gatemodel.diagnose_forwarded_headers_patch(replaced)
         self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("spec.filterOrder must place envoy.filters.http.oauth2 before", msgs[0])
-        self.assertIn("is missing", gatemodel.diagnose_filter_order(None)[0])
+        self.assertIn("must be `add`", msgs[0])
 
-    def test_gated_policy_needs_oidc_and_the_same_ext_auth(self):
-        gate = _gate(
-            apps={"lounge": {"name": "lounge", "edge": "gated", "gateGroups": ["friends"]}},
-            pivot={},
-            routes={"lounge": ["lounge.example.com"]},
+        wrong_value = _green_epp()
+        wrong_value["spec"]["jsonPatches"][0]["operation"]["value"][0]["value"] = "$host$"
+        msgs = gatemodel.diagnose_forwarded_headers_patch(wrong_value)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("headers_to_add must carry 'x-forwarded-host' = '%REQ(HOST)%'", msgs[0])
+
+        extra = _green_epp()
+        extra["spec"]["jsonPatches"][0]["operation"]["value"].append(
+            {"name": "x-forwarded-proto", "value": "%REQ(X-FORWARDED-PROTO)%"}
         )
-        ext = _green_sp()["spec"]["extAuth"]
+        msgs = gatemodel.diagnose_forwarded_headers_patch(extra)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("headers_to_add carries ['x-forwarded-proto']", msgs[0])
 
-        def policy(**oidc_over):
-            oidc = {
-                "provider": {"issuer": "https://idm.example.com/auth/v1/"},
-                "forwardIDToken": {"header": "x-id-token"},
-                "cookieDomain": "example.com",
-                "clientSecret": {"name": "edge-oidc-client"},
+        self.assertEqual(gatemodel.diagnose_forwarded_headers_patch(_green_epp()), ())
+
+    def test_only_one_security_policy_may_carry_ext_auth(self):
+        two = gatemodel.diagnose_single_gate_policy(
+            {
+                "apps/a/securitypolicy.yaml": _green_sp(),
+                "apps/b/securitypolicy.yaml": _green_sp(),
             }
-            oidc.update(oidc_over)
-            return {
+        )
+        self.assertEqual(len(two), 1, two)
+        self.assertIn("apps/a/securitypolicy.yaml, apps/b/securitypolicy.yaml", two[0])
+
+        one = gatemodel.diagnose_single_gate_policy(
+            {"infrastructure/edge/securitypolicy.yaml": _green_sp()}
+        )
+        self.assertEqual(one, ())
+
+        ordered = gatemodel.diagnose_single_gate_policy(
+            {"infrastructure/edge/securitypolicy.yaml": _green_sp()},
+            {
                 "spec": {
-                    "targetRefs": [{"kind": "HTTPRoute", "name": "lounge"}],
-                    "extAuth": ext,
-                    "oidc": oidc,
+                    "filterOrder": [
+                        {
+                            "name": "envoy.filters.http.oauth2",
+                            "before": "envoy.filters.http.ext_authz",
+                        }
+                    ]
                 }
-            }
-
-        self.assertEqual(
-            gatemodel.diagnose_gated_policies(gate, ["lounge"], {"lounge": policy()}, gateway_ext_auth=ext), ()
+            },
         )
-        msgs = gatemodel.diagnose_gated_policies(gate, ["lounge"], {}, gateway_ext_auth=ext)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("apps/lounge/securitypolicy.yaml is missing", msgs[0])
+        self.assertEqual(len(ordered), 1, ordered)
+        self.assertIn("spec.filterOrder must be absent", ordered[0])
 
-        broken = policy(forwardIDToken={"header": "x-other"}, cookieDomain="")
-        joined = "\n".join(
-            gatemodel.diagnose_gated_policies(gate, ["lounge"], {"lounge": broken}, gateway_ext_auth=ext)
+        unordered = gatemodel.diagnose_single_gate_policy(
+            {"infrastructure/edge/securitypolicy.yaml": _green_sp()},
+            {"spec": {}},
         )
-        self.assertIn("oidc.forwardIDToken.header must be 'x-id-token'", joined)
-        self.assertIn("oidc.cookieDomain is unset", joined)
+        self.assertEqual(unordered, ())
 
-        other_ext = dict(ext, failOpen=True)
-        drifted = policy()
-        drifted["spec"]["extAuth"] = other_ext
-        self.assertIn(
-            "the route-level extAuth block differs",
-            "\n".join(
-                gatemodel.diagnose_gated_policies(gate, ["lounge"], {"lounge": drifted}, gateway_ext_auth=ext)
-            ),
+    def test_the_patch_switch_must_be_on(self):
+        off = gatemodel.diagnose_patch_switch(
+            "config:\n  envoyGateway:\n    extensionApis:\n      enableEnvoyPatchPolicy: false\n"
         )
+        self.assertTrue(isinstance(off, tuple) and len(off) == 1, off)
+        self.assertIn("enableEnvoyPatchPolicy must be true", off[0])
+
+        self.assertEqual(gatemodel.diagnose_patch_switch(_GREEN_CHART), ())
+
+        self.assertEqual(gatemodel.diagnose_patch_switch(), ())
 
     def test_retired_route_filters_flags_legacy_filter_and_bad_shapes(self):
         route_rules = [
@@ -501,11 +423,14 @@ class TotalTest(unittest.TestCase):
     """The lint's contract at the module that has to honour it: no traceback, ever."""
 
     def test_every_broken_shape_answers_a_diagnostic_list(self):
-        for doc in (None, 7, {}, {"data": 7}, {"data": {"hosts.json": "{"}}, {"data": {"hosts.json": "[]"}}):
-            self.assertIsInstance(gatemodel.diagnose_hosts_table(_gate(), doc), tuple)
+        for doc in (None, 7, {}, {"spec": 7}, {"metadata": 7, "spec": {}}, {"spec": {"extAuth": 7}}):
+            self.assertIsInstance(gatemodel.diagnose_forwarded_headers_patch(doc), tuple)
             self.assertIsInstance(gatemodel.diagnose_ext_auth_source(doc), tuple)
-            self.assertIsInstance(gatemodel.diagnose_filter_order(doc), tuple)
             self.assertIsInstance(gatemodel.diagnose_gate_policy(doc), tuple)
+            self.assertIsInstance(
+                gatemodel.diagnose_single_gate_policy({"a": doc, "b": doc}, doc), tuple
+            )
+            self.assertIsInstance(gatemodel.diagnose_patch_switch(doc), tuple)
 
 
 if __name__ == "__main__":

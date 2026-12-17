@@ -154,9 +154,6 @@ SPINE: dict[str, str] = {
               edge: sso
               deps:
                 - name: edge
-            - name: opa
-              path: apps/opa
-              deps: []
           steps:
             - name: namespace
               timeout: 2m
@@ -398,7 +395,7 @@ SPINE: dict[str, str] = {
         apiVersion: gateway.envoyproxy.io/v1alpha1
         kind: SecurityPolicy
         metadata:
-          name: edge
+          name: edge-ext-auth
           namespace: networking
         spec:
           targetRefs:
@@ -406,33 +403,55 @@ SPINE: dict[str, str] = {
               name: edge
           extAuth:
             failOpen: false
-            grpc:
+            headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto"]
+            http:
               backendRefs:
-                - name: opa
-                  namespace: opa
-                  port: 9191
-            headersToExtAuth: ["cookie", "authorization", "x-forwarded-for", "x-forwarded-proto", "x-id-token"]
+                - name: voidauth
+                  namespace: voidauth
+                  port: 3000
+              path: /api/authz/forward-auth
+              headersToBackend:
+                - Remote-User
+                - Remote-Email
+                - Remote-Name
+                - Remote-Groups
         """,
-    # The live gate table (ADR-0085): OPA's hosts.json, one row per hostname.
-    "apps/opa/configmap.yaml": """\
-        apiVersion: v1
-        kind: ConfigMap
+    # The two headers VoidAuth's forward-auth needs and Envoy does not send (ADR-0091 D4).
+    "infrastructure/edge/envoypatchpolicy.yaml": """\
+        apiVersion: gateway.envoyproxy.io/v1alpha1
+        kind: EnvoyPatchPolicy
         metadata:
-          name: opa-policy
-          namespace: opa
-        data:
-          policy.rego: |
-            package envoy.authz
-            # The two tokens check 4c requires: the row's admission and the identity's claim.
-            permitted if { row.class == "bypass" }
-            permitted if { row.class == "gated"; some g in row.groups; some held in claims.groups; g == held }
-          hosts.json: |
-            {"hosts": {
-              "authelia.${cluster_domain}": {"class": "bypass"},
-              "casdoor.${cluster_domain}": {"class": "bypass"},
-              "spine.${cluster_domain}": {"class": "bypass"},
-              "flux-webhook.${cluster_domain}": {"class": "bypass"}
-            }}
+          name: ext-auth-forwarded-headers
+          namespace: networking
+        spec:
+          targetRef:
+            kind: Gateway
+            name: edge
+          type: JSONPatch
+          jsonPatches:
+            - name: networking/edge/websecure
+              operation:
+                op: add
+                path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/authorization_request/headers_to_add
+                value:
+                  - name: x-forwarded-host
+                    value: "%REQ(HOST)%"
+                  - name: x-forwarded-uri
+                    value: "%REQ(X-ENVOY-ORIGINAL-PATH?)%"
+        """,
+    # The cluster-wide switch EnvoyPatchPolicy needs (ADR-0091 D4).
+    "infrastructure/envoy-gateway/helmrelease.yaml": """\
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: envoy-gateway
+          namespace: envoy-gateway-system
+        spec:
+          values:
+            config:
+              envoyGateway:
+                extensionApis:
+                  enableEnvoyPatchPolicy: true
         """,
     "infrastructure/edge/clienttrafficpolicy.yaml": """\
         apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -454,9 +473,6 @@ SPINE: dict[str, str] = {
         metadata:
           name: edge
         spec:
-          filterOrder:
-            - name: envoy.filters.http.oauth2
-              before: envoy.filters.http.ext_authz
           provider:
             type: Kubernetes
             kubernetes:
@@ -1782,11 +1798,12 @@ class LintCheckTest(FixtureTree):
 
     def test_edge_value_must_be_one_of_the_four(self):
         self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
-        # One finding: a value outside the vocabulary classifies nothing, and the policy
-        # table has no row to weigh it against (the row's hostname is no longer classed).
+        # One finding: a value outside the vocabulary classifies nothing, and neither the
+        # gate's requirements nor the row's public surface can be derived from it.
         self.assertEqual(self.labels(), ["edge"])
         msg = next(m for m in self.messages() if "declares edge:" in m)
-        self.assertIn("check 4c", msg)
+        self.assertIn("not a Gate Class", msg)
+        self.assertIn("cannot be derived", msg)
         self.assertNotIn("gated_hosts", msg)
 
     # -- the ResourceSet document's own shape is 1b's (#416) -----------------
@@ -2183,6 +2200,7 @@ class LintCheckTest(FixtureTree):
             resources:
               - securitypolicy.yaml
               - clienttrafficpolicy.yaml
+              - envoypatchpolicy.yaml
             """,
         )
         # envoyproxy.yaml is now unlisted; nothing else in this tree changes.
@@ -2235,6 +2253,7 @@ class LintCheckTest(FixtureTree):
             resources:
               - securitypolicy.yaml
               - clienttrafficpolicy.yaml
+              - envoypatchpolicy.yaml
             """,
         )
         self.patch("infrastructure/edge/envoyproxy.yaml", "apiVersion:", "# hand-applied: pinned\napiVersion:")
@@ -2308,6 +2327,7 @@ class LintCheckTest(FixtureTree):
             resources:
               - securitypolicy.yaml
               - clienttrafficpolicy.yaml
+              - envoypatchpolicy.yaml
             components:
               - components/tls-floor
             """,
@@ -2640,10 +2660,13 @@ class RowSchemaTest(FixtureTree):
         )
         snap = self.snapshot()
         merged = checks.all_rows(snap)
-        self.assertEqual(merged.keys() and set(merged), {"authelia", "casdoor", "spine", "opa", "edge", "flux-webhook"})
+        self.assertEqual(
+            merged.keys() and set(merged),
+            {"authelia", "casdoor", "spine", "edge", "flux-webhook"},
+        )
         self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
         self.assertEqual(merged["spine"]["path"], "apps/spine")
-        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine", "opa"})
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine"})
         self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
 
     def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
@@ -2681,12 +2704,6 @@ class RowSchemaTest(FixtureTree):
             self.SPINE_ROW,
             "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n      deps:\n        - name: edge\n"
             + self.SPINE_ROW,
-        )
-        self.patch(
-            "apps/opa/configmap.yaml",
-            '"flux-webhook.${cluster_domain}": {"class": "bypass"}',
-            '"flux-webhook.${cluster_domain}": {"class": "bypass"},\n'
-            '              "tv.${cluster_domain}": {"class": "bypass"}',
         )
         self.write(
             "apps/tv/helmrelease.yaml",
@@ -2903,12 +2920,6 @@ class PublicSurfaceTest(FixtureTree):
             "    - name: tv\n      path: apps/tv\n      edge: native\n      public: true\n"
             "      deps:\n        - name: edge\n"
             "    - name: spine\n      path: apps/spine\n      edge: sso\n",
-        )
-        self.patch(
-            "apps/opa/configmap.yaml",
-            '"flux-webhook.${cluster_domain}": {"class": "bypass"}',
-            '"flux-webhook.${cluster_domain}": {"class": "bypass"},\n'
-            '              "tv.${cluster_domain}": {"class": "bypass"}',
         )
         self.write(
             "apps/tv/helmrelease.yaml",
@@ -3804,7 +3815,7 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             result.stdout.strip(),
-            "CONSISTENCY LINT: OK (4 apps, 0 substrate rows, 1 databases)",
+            "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)",
         )
         self.assertEqual(result.stderr, "")
 
@@ -3849,7 +3860,7 @@ class CliContractTest(unittest.TestCase):
         write(self.root, rel, SCRATCH_MANIFEST)
         uncommitted = self.lint()
         self.assertEqual(uncommitted.returncode, 0, uncommitted.stdout + uncommitted.stderr)
-        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (4 apps, 0 substrate rows, 1 databases)")
+        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)")
 
         self.commit()
         committed = self.lint()

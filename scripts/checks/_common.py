@@ -153,7 +153,8 @@ class Check:
 SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
 POOL = "infrastructure/cilium/ippool.yaml"
 # The live gate policy table (ADR-0085): OPA's hosts.json, asserted by check 4c.
-OPA_TABLE = "apps/opa/configmap.yaml"
+ENVOY_PATCH_POLICY = "infrastructure/edge/envoypatchpolicy.yaml"
+ENVOY_GATEWAY_CHART = "infrastructure/envoy-gateway/helmrelease.yaml"
 EDGE = "infrastructure/edge"
 CNPG_DIR = "infrastructure/database/cnpg-cluster"
 EGRESS_POLICY_DIR = "infrastructure/egress-gateway"

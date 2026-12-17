@@ -1,0 +1,63 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/envoypatchpolicy_v1alpha1.json
+# The two headers VoidAuth's forward-auth needs and Envoy does not send (ADR-0091 D4).
+#
+# Envoy's ext_authz HTTP subrequest carries the original Host, the original path (prefixed by
+# `path_prefix`) and x-forwarded-proto. It synthesises no X-Forwarded-Host or X-Forwarded-Uri;
+# `SecurityPolicy.extAuth.http.headersToExtAuth` only copies what the client already sent; the
+# request-side `authorization_request.headers_to_add` that COULD add them is not exposed by Envoy
+# Gateway (envoyproxy/gateway#7703 asks for it; v1.10.1 has only `headersToBackend`, the response
+# direction); and a `ClientTrafficPolicy.earlyRequestHeaders` mutation is visible to the backends
+# and NOT to the ext_authz subrequest (measured, ADR-0079). VoidAuth reads exactly those two
+# headers and answers 400 without them (`server/routes/api.ts`, `/authz/forward-auth`).
+#
+# So this patch adds them through the one field that reaches the subrequest, using Envoy's own
+# command operators — no Lua, no second filter:
+#
+#   x-forwarded-host  = %REQ(HOST)%                   the Host the subrequest already carries
+#   x-forwarded-uri   = %REQ(X-ENVOY-ORIGINAL-PATH?)% the path before the mount prefix was added
+#
+# x-forwarded-proto needs nothing: the HCM sets it and `headersToExtAuth` copies it.
+#
+# THE PATCH PATH IS POSITIONAL, and that is the one fragile thing here. Envoy Gateway renders
+# every SecurityPolicy's ext_authz as its own HTTP filter under the listener's connection
+# manager, named `<filter>/securitypolicy/<ns>/<name>`, in NAME order — measured on the live
+# data plane 2026-12-18, before this PR: `[oauth2, ext_authz/…/lanraragi/gate-oidc,
+# ext_authz/…/neokikoeru/gate-oidc, ext_authz/…/networking/edge-ext-auth, ext_authz/…/qbittorrent/
+# gate-oidc, ext_authz/…/syncthing/gate-oidc, router]`. This PR deletes the four `gate-oidc`
+# policies and the oauth2 filter they carried, which leaves exactly one filter before `router`:
+# `edge-ext-auth`, at index 0 — so `/http_filters/0` is the slot this patch writes to, and it is
+# stable for as long as exactly ONE SecurityPolicy targets this Gateway's routes. Lint check 4c
+# asserts that (one Gateway-scoped policy, no route-scoped ones); a second one would reorder the
+# chain under this patch and the gate would go dark with nothing red anywhere.
+#
+# `enableEnvoyPatchPolicy` is a cluster-wide switch (infrastructure/envoy-gateway/helmrelease.yaml);
+# Envoy Gateway's own docs call the API unstable and warn it can inject arbitrary proxy
+# configuration. On a single-tenant homelab the writer is Flux and whoever owns Flux, who can
+# already write every object in the cluster; the real cost is fragility, which the lint and the
+# pre-upgrade `config_dump` step in docs/agents/commands.md hold. The exit is the upstream
+# fallback (2017fighting/voidauth#1): the day a VoidAuth release carries it, this file is deleted
+# and the SecurityPolicy above works unpatched.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyPatchPolicy
+metadata:
+  name: ext-auth-forwarded-headers
+  namespace: networking
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: edge
+  type: JSONPatch
+  jsonPatches:
+    - type: type.googleapis.com/envoy.config.listener.v3.Listener
+      # xDS name scheme V2 (default since EG v1.10): HTTPS listeners are <ns>/<gateway>/<listener>.
+      name: networking/edge/websecure
+      operation:
+        op: add
+        path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/authorization_request/headers_to_add
+        value:
+          - name: x-forwarded-host
+            value: "%REQ(HOST)%"
+          - name: x-forwarded-uri
+            value: "%REQ(X-ENVOY-ORIGINAL-PATH?)%"

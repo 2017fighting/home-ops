@@ -16,7 +16,8 @@ import gatemodel
 import publicsurface
 from ._common import (
     EDGE,
-    OPA_TABLE,
+    ENVOY_GATEWAY_CHART,
+    ENVOY_PATCH_POLICY,
     _find,
     all_rows,
     hostclasses_of,
@@ -32,7 +33,7 @@ GATE_CHECKS = (
 
 
 def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
-    """Run all five Gate Class / Ext Auth checks in one `gatemodel.diagnose(...)` pass."""
+    """Run every Gate Class / Ext Auth check in one `gatemodel.diagnose(...)` pass."""
     routes = read_routes(snap)
     resolved_gate = hostclasses_of(snap)
     sp_file = f"{EDGE}/securitypolicy.yaml"
@@ -40,17 +41,21 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
     ctp_doc = snap.first_doc(snap.abs(ctp_file)) if snap.exists(ctp_file) else None
     ep_file = f"{EDGE}/envoyproxy.yaml"
-    opa_doc = snap.first_doc(snap.abs(OPA_TABLE)) if snap.exists(OPA_TABLE) else None
+    epp_file = ENVOY_PATCH_POLICY
     ep_doc = snap.first_doc(snap.abs(ep_file)) if snap.exists(ep_file) else None
-    # The route-level SecurityPolicy beside a gated app's HTTPRoute (ADR-0085 D1):
-    # apps/<name>/securitypolicy.yaml, keyed by the app name the registry row carries.
-    gated_policies = {}
+    epp_doc = snap.first_doc(snap.abs(epp_file)) if snap.exists(epp_file) else None
+    # Every tracked SecurityPolicy with an extAuth block: the EnvoyPatchPolicy writes to the
+    # edge's filter at index 0, which holds only while exactly one such policy exists (ADR-0091 D4).
+    security_policy_docs: dict[str, object] = {}
     for rel in sorted(snap.tracked):
         parts = rel.split("/")
-        if len(parts) == 3 and parts[0] == "apps" and parts[2] == "securitypolicy.yaml":
+        if len(parts) == 3 and parts[2] == "securitypolicy.yaml":
             doc = snap.first_doc(snap.abs(rel))
             if doc is not None:
-                gated_policies[parts[1]] = doc
+                security_policy_docs[rel] = doc
+    chart_text = (
+        snap.read_text(snap.abs(ENVOY_GATEWAY_CHART)) if ENVOY_GATEWAY_CHART in snap.tracked else None
+    )
     route_rules = [(route.rel, route.rule_mappings) for route in routes]
     diagnostics = gatemodel.diagnose(
         resolved_gate,
@@ -61,12 +66,14 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
         paths=gatemodel.GatePaths(
             security_policy=sp_file,
             client_traffic_policy=ctp_file,
-            opa_table=OPA_TABLE,
+            envoy_patch_policy=epp_file,
             envoy_proxy=ep_file,
+            envoy_gateway_chart=ENVOY_GATEWAY_CHART,
         ),
-        opa_table_doc=opa_doc,
+        envoy_patch_policy_doc=epp_doc,
         envoy_proxy_doc=ep_doc,
-        gated_policies=gated_policies,
+        security_policy_docs=security_policy_docs,
+        envoy_gateway_chart_text=chart_text,
     )
     grouped: dict[str, list[Finding]] = {name: [] for name in GATE_CHECKS}
     for diag in diagnostics:

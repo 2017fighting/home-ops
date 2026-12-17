@@ -1,11 +1,22 @@
 # VoidAuth holds the directory and answers the gate
 
-Status: Proposed (2026-12-18). Supersedes [ADR-0084](0084-rauthy-holds-the-directory.md) and
+Status: Accepted (2026-12-18; proposed the same day). Supersedes [ADR-0084](0084-rauthy-holds-the-directory.md) and
 [ADR-0085](0085-envoy-answers-the-gate.md) in full — the directory, the issuer and the gate move
 together, because the reason to move is one property: VoidAuth's ProxyAuth does the gate's access
-control itself. It is landed in three PRs, and this ADR becomes Accepted when the third merges:
-(1) VoidAuth deployed empty, (2) every OIDC client re-pointed, (3) the gate moved and OPA retired.
-Rauthy retires behind a soak in a fourth.
+control itself. Landed in three PRs — #826 VoidAuth deployed empty, #828 every OIDC client
+re-pointed, and the gate PR that moved the gate and retired OPA — with Rauthy retiring behind a
+soak in a fourth.
+
+> **Measured on the live data plane before the gate PR (2026-12-18), and it shaped D4.** Envoy
+> Gateway renders every `SecurityPolicy`'s ext_authz as its own HTTP filter under the listener's
+> connection manager, NAMED `<filter>/securitypolicy/<ns>/<name>`, in name order. The chain was
+> `[oauth2, ext_authz/…/lanraragi/gate-oidc, …/neokikoeru/gate-oidc, …/networking/edge-ext-auth,
+> …/qbittorrent/gate-oidc, …/syncthing/gate-oidc, router]`. A JSON Patch can only address a
+> filter by INDEX, so the patch below is stable only because the gate PR deletes the four
+> `gate-oidc` policies and the oauth2 filter they carried — leaving exactly one filter before
+> `router`, at index 0. Lint check 4c asserts that shape (one policy with `extAuth`, no
+> `filterOrder`); a second one would move the index under the patch and the gate would go dark
+> with nothing red anywhere.
 
 ## The problem
 
@@ -106,6 +117,9 @@ ext_authz filter's `http_service.authorization_request.headers_to_add`:
 x-forwarded-host: %REQ(HOST)%
 x-forwarded-uri:  %REQ(X-ENVOY-ORIGINAL-PATH?)%
 ```
+
+written by `op: add` at `/filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/
+http_service/authorization_request/headers_to_add` of listener `networking/edge/websecure`.
 
 `x-forwarded-proto` needs no patch — Envoy's HCM sets it and `headersToExtAuth` copies it.
 These are Envoy's native command operators, so no Lua and no second filter; the patch is two
