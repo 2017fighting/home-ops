@@ -214,16 +214,15 @@ spec:
     - name: lanraragi
       path: apps/lanraragi
       edge: gated
-      # The gate's ADMISSION (ADR-0085 D6): the Rauthy groups this name lets in, checked by
-      # OPA against the ID token's `groups` claim. `admins` is the operator's group, and THAT is
-      # the parity this restores: Authelia ended in `subject: user:zhao` and Casdoor's `gate`
-      # permission was `users: [people/zhao]`, so these four names admitted one person — the
-      # `group:friends` rule beside them was a commented-out template, never instantiated.
-      # `friends` here would be a widening, and an account in no group (a self-registered one)
-      # is refused either way. The same list is written in apps/opa/configmap.yaml's
-      # `hosts.json` as `groups`, and check 4c compares the two halves
-      # (`machinePaths`/`paths` the same way).
-      gateGroups: [admins]
+      # The gate's ADMISSION (ADR-0085 D6, as amended by ADR-0091 D5): the directory groups
+      # this name lets in, checked by OPA against the ID token's `groups` claim. `auth_admins`
+      # is VoidAuth's built-in admin group — the operator's group, and the parity this
+      # restores: Authelia ended in `subject: user:zhao` and Casdoor's `gate` permission was
+      # `users: [people/zhao]`, so these four names admitted one person. It is NOT `autoAssign`,
+      # which is what keeps a self-registered account out of them. The same list is written in
+      # apps/opa/configmap.yaml's `hosts.json` as `groups`, and check 4c compares the two
+      # halves (`machinePaths`/`paths` the same way).
+      gateGroups: [auth_admins]
       deps:
         - name: edge
     # magpie (ADR-0040): the model gateway, replacing bifrost (ADR-0037, retired
@@ -252,7 +251,7 @@ spec:
     - name: neokikoeru
       path: apps/neokikoeru
       edge: gated
-      gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
+      gateGroups: [auth_admins] # the admission lanraragi's row explains (ADR-0085 D6)
       deps:
         - name: edge
     - name: opa
@@ -276,7 +275,7 @@ spec:
         - name: reflector
         - name: smtp-relay # Mail Relay (CONTEXT.md)
         - name: edge
-        - name: rauthy # OIDC issuer — discovery is fatal at startup (ADR-0077)
+        - name: voidauth # OIDC issuer — discovery is fatal at startup (ADR-0077; VoidAuth since ADR-0091)
     # pi-slack-signal (github.com/2017fighting/pi-slack-signal): the relay of the pi ↔ Slack DM bridge —
     # a question pi asks becomes one Slack message, the answer goes back to the pi that asked,
     # and a settled run's result continues from a reply in its thread. It REPLACES piswitch,
@@ -303,7 +302,7 @@ spec:
     - name: qbittorrent
       path: apps/qbittorrent
       edge: gated
-      gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
+      gateGroups: [auth_admins] # the admission lanraragi's row explains (ADR-0085 D6)
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       # punch: apps/qbittorrent/punch.yaml is a `Punch` CR, so this Kustomization
@@ -320,7 +319,7 @@ spec:
       path: apps/qui
       edge: sso
       deps:
-        - name: rauthy # OIDC issuer — discovery is fatal at startup (outline precedent, ADR-0077)
+        - name: voidauth # OIDC issuer — discovery is fatal at startup (outline precedent, ADR-0077; VoidAuth since ADR-0091)
         - name: infra-database-cluster
         - name: qbittorrent
         - name: reflector
@@ -358,7 +357,7 @@ spec:
     - name: syncthing
       path: apps/syncthing
       edge: gated
-      gateGroups: [admins] # the admission lanraragi's row explains (ADR-0085 D6)
+      gateGroups: [auth_admins] # the admission lanraragi's row explains (ADR-0085 D6)
       deps:
         - name: edge
     - name: vaultwarden

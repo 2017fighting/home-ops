@@ -23,7 +23,7 @@ data:
   QUI__CHECK_FOR_UPDATES: "false" # Renovate owns image updates
   QUI__LOG_LEVEL: INFO # upstream default DEBUG is noisy
   QUI__OIDC_ENABLED: "true"
-  QUI__OIDC_ISSUER: https://idm.${cluster_domain}/auth/v1/
+  QUI__OIDC_ISSUER: https://auth.${cluster_domain}/oidc
   QUI__OIDC_CLIENT_ID: qui
   QUI__OIDC_REDIRECT_URL: https://qui.${cluster_domain}/api/auth/oidc/callback
   QUI__OIDC_DISABLE_BUILT_IN_LOGIN: "true" # pure SSO — deliberate (authelia-outage tradeoff accepted)

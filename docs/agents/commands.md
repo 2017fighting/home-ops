@@ -368,52 +368,67 @@ Both checks are needed: the ping's `204` only says GitHub queued the delivery, a
 — check the URL *and* the secret, they are one token and go stale together. Pushes during the
 window are not lost: the GitRepository polls every 5 minutes, the webhook only makes it immediate.
 
-### Rauthy's OIDC signing keys
+### VoidAuth: the directory, its contents, and its keys
 
-Rauthy mints its own signing keys — there is **no PEM in git**: the key pairs live in `pg`'s
-`jwks` table, encrypted with the `ENC_KEY` from `apps/rauthy/secret.sops.yaml`. The issuer's public
-half is `https://idm.<zone>/auth/v1/oidc/certs`, and every client is pinned to RS256
-(`access_token_alg`/`id_token_alg`), so a rotation has to mint an RS256 key. A rotation signs new
-tokens with a new `kid`; clients re-fetch the JWKS themselves, so the visible cost is one re-login
-per user still holding a token the old key signed. Verify the served set rather than assuming the
-call worked:
+VoidAuth is the **User Directory** and the **OIDC Provider** (ADR-0091). Its contents — groups,
+OIDC clients — are database rows the UI writes, and `scripts/voidauth-bootstrap.py` is what says
+what they SHOULD be. It logs in through VoidAuth's own OIDC interaction (no API key exists), so
+it needs the admin password by environment; `auth_admin`'s is the operator's, kept beside the PVE
+token, never in git:
 
 ```bash
-# the API key's two halves are in the same Secret; the header is `API-Key <name>$<secret>`
-sops -d apps/rauthy/secret.sops.yaml | grep -E 'bootstrap-api-key'     # name is in the JSON's "name"
-
-curl -s -X POST -H "Authorization: API-Key provision$<secret>" \
-  "https://idm.${cluster_domain:-<zone>}/auth/v1/oidc/rotate_jwk"
-
-# kid is new, alg is RS256, n is the modulus (683 base64url chars = 4096 bits, 342 = 2048)
-curl -s "https://idm.<zone>/auth/v1/oidc/certs" | jq -r '.keys[] | "kid=\(.kid) alg=\(.alg) n_chars=\(.n|length)"'
+# dry run: reports drift against the declaration, exit 1 if any
+VOIDAUTH_PASSWORD="$(sops -d <admin-secret> | sed -n 's/^password: //p')" \
+  uv run scripts/voidauth-bootstrap.py
+# close it
+VOIDAUTH_PASSWORD=… uv run scripts/voidauth-bootstrap.py --apply
 ```
 
-A client that requests an algorithm other than RS256 fails silently at the gate (OPA's
-`policy.rego` accepts only `RS256` and looks the `kid` up in the JWKS), which is why the clients
-are forced rather than left on Rauthy's EdDSA default.
+It logs in once and keeps the session in a cookie jar under `$TMPDIR` (VoidAuth puts every
+mutation behind one 60-per-minute limiter), so a dry run and its `--apply` cost one login. After
+editing a group or client in the UI, run the dry run: a UI edit the declaration does not know is
+drift it names, and `--apply` reverts it.
 
-### Rauthy client flags (`force_mfa`) are DB state
+**The ProxyAuth Domains are the gate's table** (ADR-0091 D3) and are NOT in the script — they
+name hostnames, which change with the registry. Until the gate PR retires OPA the gate does not
+consult them; after it, the four rows are: one per `gated` hostname (lanraragi, neokikoeru,
+qbittorrent, syncthing), each with group `auth_admins` and `mfaRequired` on — the shape
+ADR-0085 D6 had. An undeclared hostname is a redirect to the forbidden page, never a pass.
 
-Clients are rows in Rauthy's database (ADR-0084 D9), not manifests: `apps/rauthy/configmap.yaml`
-only sets the directory-wide `admin_force_mfa = false`. The per-client `force_mfa` lives on the
-client row — `edge` is `true` (its four hosts are the admins-only `gated` rows in
-`apps/opa/configmap.yaml`), every other client including `rauthy` is `false`. Read or flip one
-with the bootstrap API key:
+**Signing keys** live in `pg`'s database, encrypted with `STORAGE_KEY`
+(`apps/voidauth/voidauth-secret.sops.yaml`). There is no rotation endpoint: VoidAuth's
+`makeKeysValid` mints a new JWK when the active one nears expiry and keeps the old ones valid
+until every token they signed has. Verify the served set rather than assuming:
 
 ```bash
-curl -s -H "Authorization: API-Key provision$<secret>" \
-  "https://idm.${cluster_domain:-<zone>}/auth/v1/clients/edge" \
-  | jq '{id, force_mfa}'
-
-# PUT the whole client back with force_mfa toggled (UpdateClientRequest; drop `id`):
-curl -s -X PUT -H "Authorization: API-Key provision$<secret>" \
-  -H 'Content-Type: application/json' \
-  -d "$(curl -s -H "Authorization: API-Key provision$<secret>" \
-    "https://idm.<zone>/auth/v1/clients/edge" | jq 'del(.id) | .force_mfa = true')" \
-  "https://idm.<zone>/auth/v1/clients/edge" | jq '{id, force_mfa}'
+curl -s "https://auth.<zone>/oidc/jwks" | jq -r '.keys[] | "kid=\(.kid) alg=\(.alg)"'
 ```
 
+**First start** has no bootstrap password: VoidAuth creates `auth_admin` and logs a one-day
+password-reset link. Mint a fresh one with the CLI in the pod:
+
+```bash
+kubectl -n voidauth exec deploy/voidauth -c app -- node ./dist/index.mjs user password-reset auth_admin
+```
+
+**Jellyfin's LDAP plugin** (configuration lives on Jellyfin's `/config` volume, not in git):
+
+```text
+LDAP Server:      voidauth.voidauth.svc     Port: 3890
+Bind User:        cn=ldap_bind,dc=voidauth   (password: LDAP_BIND_PASSWORD in voidauth-secret)
+Search Base DN:   dc=voidauth
+Search Filter:    (memberOf=cn=JellyfinUser,ou=groups,dc=voidauth)
+Admin Filter:     (memberOf=cn=JellyfinAdmin,ou=groups,dc=voidauth)
+Attributes:       uid, mail                  Enable User Creation: yes
+```
+
+Probe the bind path after any VoidAuth upgrade — `ldapsearch` is the truth, not the plugin's UI:
+
+```bash
+kubectl -n voidauth run ldap-probe --rm -i --restart=Never --image=ldapsearch:1.0.0 -- \
+  -x -H ldap://voidauth.voidauth.svc:3890 -D cn=ldap_bind,dc=voidauth -w "$LDAP_BIND_PASSWORD" \
+  -b dc=voidauth '(memberOf=cn=JellyfinUser,ou=groups,dc=voidauth)' uid
+```
 
 ### Two facts that cost time to learn
 

@@ -2,11 +2,11 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/clusterrolebinding-rbac-v1.json
 # Map OIDC-authenticated admin users to cluster-admin.
 # Subjects:
-#   User "hello@${cluster_domain}" — the email claim from the OIDC Provider (Rauthy
-#   since ADR-0084; the operator's account).
-#   Group "admins" — the `admins` group; any user carrying it in the token's
-#   `groups` claim gets cluster-admin access (Rauthy emits the bare names under
-#   the `groups` scope).
+#   Group "auth_admins" — VoidAuth's built-in admin group (ADR-0091 D5); any user carrying
+#   it in the token's `groups` claim gets cluster-admin access (VoidAuth emits the bare names
+#   under the `groups` scope, which the apiserver's KubeAuthenticationConfig maps). The old
+#   `User hello@…` subject went with Rauthy's bootstrap admin — VoidAuth's admin is `auth_admin`
+#   with no email, and `zhao` reaches cluster-admin through the group.
 #
 # Without this binding, OIDC-authenticated users see an empty cluster
 # (no permissions) even though the token validates correctly.
@@ -20,8 +20,5 @@ roleRef:
   name: cluster-admin
 subjects:
   - apiGroup: rbac.authorization.k8s.io
-    kind: User
-    name: hello@${cluster_domain}
-  - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: admins
+    name: auth_admins

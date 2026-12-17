@@ -353,17 +353,20 @@ class RealFilesTest(unittest.TestCase):
             self.assertIn(row.name, seen, f"no real route hostname for class {row.name} — the control is vacuous")
 
     def test_the_real_admission_is_the_operator_group_not_every_account(self):
-        """ADR-0085 D6 against the REAL rows: the four gated names admit `admins`, and nobody else.
+        """ADR-0085 D6 as amended by ADR-0091 D5, against the REAL rows: the four gated names admit
+        `auth_admins`, and nobody else.
 
         Pinned, because all three failure directions are quiet. The first is the hole the rule
         closed — `gateGroups` dropped, leaving the Rego asking only for a signed token, so a
-        self-registered account in no group walks into every gated name. The second is `friends`
-        (or any other group): Authelia ended in `subject: user:zhao` and Casdoor's `gate`
-        permission was `users: [people/zhao]`, so the old admission was ONE person, and
-        `group:friends` was a template that was never instantiated — putting it here widens four
-        of the operator's private services (a download client, a manga library, an audio library,
-        file sync) to a whole group. The third is a bare `admins`-only list drifting off the
-        table: check 4c compares the two, which is what this list is the second half of.
+        self-registered account in no group walks into every gated name. The second is any other
+        group: Authelia ended in `subject: user:zhao` and Casdoor's `gate` permission was
+        `users: [people/zhao]`, so the old admission was ONE person, and `group:friends` was a
+        template that was never instantiated — putting a wider group here opens four of the
+        operator's private services (a download client, a manga library, an audio library, file
+        sync) to everyone in it. `auth_admins` is that one person in VoidAuth's vocabulary, and
+        it is NOT `autoAssign` (ADR-0091 D5), which is what keeps a signup out of these names. The
+        third is the list drifting off the table: check 4c compares the two, which is what this
+        list is the second half of.
         """
         rows = self.registry_rows()
         gated = {
@@ -374,12 +377,12 @@ class RealFilesTest(unittest.TestCase):
         }
         self.assertEqual(sorted(gated), ["lanraragi", "neokikoeru", "qbittorrent", "syncthing"])
         for name, groups in gated.items():
-            self.assertEqual(groups, ["admins"], f"{name} admits {groups!r}")
+            self.assertEqual(groups, ["auth_admins"], f"{name} admits {groups!r}")
 
         table = self.hosts_table()
         for host, entry in table.items():
             if entry["class"] == "gated":
-                self.assertEqual(tuple(entry["groups"]), ("admins",), host)
+                self.assertEqual(tuple(entry["groups"]), ("auth_admins",), host)
 
     def test_every_class_the_real_rows_use_is_a_row_of_the_table(self):
         """Every class in the registries is in `gateclass.NAMES` and every row is exercised."""

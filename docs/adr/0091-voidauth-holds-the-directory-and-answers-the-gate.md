@@ -40,11 +40,17 @@ same two lines; VoidAuth needs them too.
 
 ### D1 — One directory, on the cluster's Postgres
 
-VoidAuth at `auth.<zone>`, issuer `https://auth.<zone>` — no path, no trailing slash (Rauthy's
-carried `/auth/v1/`). Its data goes to Postgres on the cnpg cluster (`pg-voidauth`, password
-under the Role-Password Mirror) rather than upstream's SQLite option, for the reason every
-directory here has had: the cluster already backs up, snapshots and restores Postgres.
-One replica.
+VoidAuth at `auth.<zone>`, issuer **`https://auth.<zone>/oidc`** — VoidAuth mounts
+node-oidc-provider at `basePath()/oidc` and the issuer IS that mount: a path, and **no** trailing
+slash (measured from the live pod's discovery document on 2026-12-18; Rauthy's was
+`https://idm.<zone>/auth/v1/` with one, and the difference is the exact `iss` every token
+carries). Its endpoints follow the mount: `/oidc/auth`, `/oidc/token`, `/oidc/me` (userinfo),
+`/oidc/jwks`, `/oidc/session/end`. RS256 and S256 PKCE are what it advertises — what all nine
+clients already consume.
+
+Its data goes to Postgres on the cnpg cluster (`pg-voidauth`, password under the Role-Password
+Mirror) rather than upstream's SQLite option, for the reason every directory here has had: the
+cluster already backs up, snapshots and restores Postgres. One replica.
 
 The database holds more than the directory: VoidAuth's ProxyAuth Domain table — the gate's
 policy table — is rows in it (D3). That is the second piece of state a restore has to get
@@ -172,6 +178,27 @@ already consume, and `groups` is in the default scope, so the `groups` claim arr
 per-client matrix. `sub` changes — it is VoidAuth's user id — and that is the cutover's one
 irreversible step: the apps that key on `sub` (grafana `auth_id`, immich `oauthId`, outline
 `providerId`) re-link on first login, exactly as they did when Rauthy replaced Casdoor.
+
+### D8 — The directory's contents are declared by a script, not by the UI alone
+
+Groups and OIDC clients are rows VoidAuth's UI writes, and the UI is where they drift. The
+answer is `scripts/voidauth-bootstrap.py`: the six groups and eight clients the cluster
+depends on, declared in code and applied idempotently through the admin API — a dry run
+reports drift, `--apply` closes it, and both log in once through VoidAuth's own OIDC
+interaction (it mints no API key). It is the minimum that makes "what should be in the
+directory" reviewable, and it is what the next migration runs instead of thirty clicks.
+
+**Client secrets are not re-issued on an issuer swap.** The script reads each client's secret
+from the SOPS file that already declares it and hands VoidAuth the same value, so PR2 changed
+no app's secret and the revert is one file; the three clients whose OIDC settings live in their
+own databases (immich, moviepilot, openlist) keep the one copy in
+`apps/voidauth/ui-client-secrets.sops.yaml`. What the script does NOT declare: users (a
+password never enters git — `zhao` is invited by hand) and the ProxyAuth Domains (D3's
+runbook).
+
+**`edge` is transitional.** The Envoy OIDC filter's client for the four gated names exists in
+VoidAuth only so the issuer swap (PR2) can land before the gate swap (PR3) without a window in
+which the gated names can neither log in nor be verified; PR3 deletes it with OPA.
 
 ## Consequences
 

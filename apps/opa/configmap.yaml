@@ -12,8 +12,10 @@
 # constraint in this OPA — it answers undefined; measured 2026-12-15.) All our clients
 # sign RS256; EdDSA keys in the JWKS are simply never selected.
 #
-# THE ISSUER CARRIES A PATH: `https://idm.${cluster_domain}/auth/v1/` (trailing slash
-# included) — Rauthy's doc, measured. The JWKS is at `/auth/v1/oidc/certs`.
+# THE ISSUER CARRIES A PATH: `https://auth.${cluster_domain}/oidc` — VoidAuth mounts
+# node-oidc-provider at `basePath()/oidc`, and the issuer IS that mount, with NO trailing
+# slash (measured 2026-12-18 from the live pod's discovery document; Rauthy's was
+# `/auth/v1/` with one). The JWKS is at `/oidc/jwks`.
 #
 # `${cluster_domain}` is substituted by Flux at apply (ADR-0082) — no literal zone.
 # The hosts table is the RH side of the Gate Class: check 4c compares it against the
@@ -40,15 +42,18 @@ data:
     #
     # The identity is Envoy's own OIDC filter: `forwardIDToken` puts the ID token on
     # `x-id-token`, `headersToExtAuth` carries that header here, and this file verifies it
-    # against Rauthy. Both URLs carry a path on purpose — Rauthy's issuer is
-    # `https://idm.<zone>/auth/v1/` (with a trailing slash), measured 2026-12-15.
+    # against VoidAuth (ADR-0091; Rauthy until 2026-12-18). Both URLs carry a path on purpose
+    # — the issuer is the oidc-provider mount `/oidc`, no trailing slash, measured 2026-12-18.
+    # TRANSITIONAL: OPA and this table retire in the gate PR (ADR-0091 D3); they are still
+    # here because the Envoy OIDC filter needs its `edge` client verified by SOMEONE, and
+    # VoidAuth's ProxyAuth replaces both in one revert unit.
     #
     # `io.jwt.decode_verify` takes no `jwks` constraint in this OPA version (it answers
     # undefined — measured), so the signature is checked by `io.jwt.verify_rs256` with the
     # JWK the token's `kid` selects, and `iss`/`exp` are checked here.
 
-    issuer := "https://idm.${cluster_domain}/auth/v1/"
-    jwks_uri := "https://idm.${cluster_domain}/auth/v1/oidc/certs"
+    issuer := "https://auth.${cluster_domain}/oidc"
+    jwks_uri := "https://auth.${cluster_domain}/oidc/jwks"
 
     req := input.attributes.request.http
     host := req.host
@@ -156,6 +161,7 @@ data:
         "idm.${cluster_domain}": {
           "class": "bypass"
         },
+
         "immich.${cluster_domain}": {
           "class": "bypass"
         },
@@ -164,7 +170,7 @@ data:
         },
         "lanraragi.${cluster_domain}": {
           "class": "gated",
-          "groups": ["admins"]
+          "groups": ["auth_admins"]
         },
         "magpie.${cluster_domain}": {
           "class": "bypass"
@@ -174,7 +180,7 @@ data:
         },
         "neokikoeru.${cluster_domain}": {
           "class": "gated",
-          "groups": ["admins"]
+          "groups": ["auth_admins"]
         },
         "openlist.${cluster_domain}": {
           "class": "bypass"
@@ -190,7 +196,7 @@ data:
         },
         "qbittorrent.${cluster_domain}": {
           "class": "gated",
-          "groups": ["admins"]
+          "groups": ["auth_admins"]
         },
         "qui.${cluster_domain}": {
           "class": "bypass"
@@ -200,7 +206,7 @@ data:
         },
         "syncthing.${cluster_domain}": {
           "class": "gated",
-          "groups": ["admins"]
+          "groups": ["auth_admins"]
         },
         "vaultwarden.${cluster_domain}": {
           "class": "bypass"

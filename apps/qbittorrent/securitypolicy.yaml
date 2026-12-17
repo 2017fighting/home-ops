@@ -42,10 +42,12 @@ spec:
           port: 9191
   oidc:
     provider:
-      issuer: https://idm.${cluster_domain}/auth/v1/
-      authorizationEndpoint: https://idm.${cluster_domain}/auth/v1/oidc/authorize
-      tokenEndpoint: https://idm.${cluster_domain}/auth/v1/oidc/token
-      endSessionEndpoint: https://idm.${cluster_domain}/auth/v1/oidc/logout
+      # VoidAuth's issuer is its oidc-provider mount point — `/oidc`, NO trailing slash
+      # (measured 2026-12-18 from /.well-known on the live pod; Rauthy's was `/auth/v1/` with one).
+      issuer: https://auth.${cluster_domain}/oidc
+      authorizationEndpoint: https://auth.${cluster_domain}/oidc/auth
+      tokenEndpoint: https://auth.${cluster_domain}/oidc/token
+      endSessionEndpoint: https://auth.${cluster_domain}/oidc/session/end
     clientID: edge
     clientSecret:
       name: edge-oidc-client

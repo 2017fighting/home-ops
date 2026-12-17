@@ -227,7 +227,7 @@ configuration:
         # from `var.cluster_domain`, which the gate reads out of the same SOPS ConfigMap Flux
         # does. The URL was a literal before; a literal here is what a fork forgot to change,
         # and the failure is silent until every kubectl user's token is refused (ADR-0077).
-        url: https://idm.${cluster_domain}/auth/v1/
+        url: https://auth.${cluster_domain}/oidc
         audiences:
           - headlamp
       claimMappings:
