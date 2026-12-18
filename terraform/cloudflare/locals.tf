@@ -41,7 +41,20 @@ locals {
     dirname(f) => try(yamldecode(file("${local.repo}/infrastructure/${f}")).spec.hostnames, [])
   }
 
-  all_route_hosts = merge(local.app_hosts, local.infra_hosts)
+  # THE CLUSTER DOMAIN IS A PLACEHOLDER IN A ROUTE FILE (ADR-0082): every HTTPRoute spells its
+  # hostname `<label>.${cluster_domain}`, which Flux substitutes when it renders — but Terraform
+  # reads the same file with `yamldecode` and substitutes NOTHING, so `spec.hostnames` arrives
+  # here verbatim and the tunnel ingress, the DNS records and the WAF skip would all be planned
+  # with `immich.${cluster_domain}` as a hostname (measured 2026-12-18 in `terraform console`).
+  # `var.zone_name` is the same SOPS value the gate handed this root (`tfgate.py`'s
+  # `_provider_env`), so the replacement keeps one declaration of the domain and both forms —
+  # route file and Terraform — agree. `$${cluster_domain}` is HCL's escape for the literal token.
+  cluster_domain_token = "$${cluster_domain}"
+
+  all_route_hosts = {
+    for owner, hosts in merge(local.app_hosts, local.infra_hosts) :
+    owner => [for host in hosts : replace(host, local.cluster_domain_token, var.zone_name)]
+  }
 
   # THE FIELD, projected once: which owners asked to stay on the internet.
   public_rows = { for name, row in local.all_rows : name => try(row.public, false) }

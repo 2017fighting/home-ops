@@ -580,6 +580,13 @@ SPINE: dict[str, str] = {
         # `edge:` is NOT read here (ADR-0051): the Gate Class no longer names a Cloudflare
         # surface. It is the citation for the field, and this line is why the citation holds.
         locals {
+          cluster_domain_token = "$${cluster_domain}"
+
+          all_route_hosts = {
+            for owner, hosts in merge(local.app_hosts, local.infra_hosts) :
+            owner => [for host in hosts : replace(host, local.cluster_domain_token, var.zone_name)]
+          }
+
           public_rows = { for name, row in local.all_rows : name => try(row.public, false) }
 
           public_hosts = toset(flatten([

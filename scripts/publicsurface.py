@@ -69,6 +69,24 @@ def _check_public_locals(locals_text: str, paths: PublicSurfacePaths, out: list[
             f"rowless non-HTTP origin (`router-ssh`) — so the derivation would have to be writing it "
             f"somewhere else, and the two files stop being one statement"
         )
+    # ADR-0082: a route file spells its hostname `<label>.${cluster_domain}` and Flux
+    # substitutes it at render; Terraform's `yamldecode` does not, so the locals that feed a
+    # route hostname into the tunnel/records/WAF must replace the token with `var.zone_name`.
+    # Without that the plan carries `immich.${cluster_domain}` as a hostname everywhere and
+    # nothing above sees it — measured 2026-12-18 after the domain sweep landed.
+    route_hosts = exprs.get("all_route_hosts", "")
+    if (
+        "replace(" not in route_hosts
+        or "cluster_domain" not in route_hosts
+        or "var.zone_name" not in route_hosts
+    ):
+        out.append(
+            f"{paths.locals} does not substitute the Cluster Domain placeholder in route "
+            f"hostnames (`local.all_route_hosts` must replace `${{cluster_domain}}` with "
+            f"`var.zone_name`) — yamldecode applies no substitution, so the tunnel ingress, "
+            f"the DNS records and the WAF skip would be planned with a literal "
+            f"`x.${{cluster_domain}}` hostname (ADR-0082)"
+        )
     # ADR-0053: the skip set is the THIRD consumer of the 优选 origin names, and the one whose
     # absence is invisible from here — a challenged origin fetch answers 403 to a client in the
     # wrong country and to nobody else.

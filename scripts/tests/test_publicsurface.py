@@ -27,6 +27,13 @@ import publicsurface  # noqa: E402
 
 GREEN_LOCALS = textwrap.dedent("""\
     locals {
+      cluster_domain_token = "$${cluster_domain}"
+
+      all_route_hosts = {
+        for owner, hosts in merge(local.app_hosts, local.infra_hosts) :
+        owner => [for host in hosts : replace(host, local.cluster_domain_token, var.zone_name)]
+      }
+
       public_rows = { for name, row in local.all_rows : name => try(row.public, false) }
 
       public_hosts = toset(flatten([
@@ -132,6 +139,15 @@ class PublicSurfaceModelTest(unittest.TestCase):
 
     def test_green_baseline_reads_clean(self) -> None:
         self.assertEqual(publicsurface.diagnose(GREEN_TUNNEL, GREEN_LOCALS, GREEN_SAAS), ())
+
+    def test_unsubstituted_cluster_domain_placeholder_in_route_hosts_is_a_diagnostic(self) -> None:
+        locals_text = GREEN_LOCALS.replace(
+            "owner => [for host in hosts : replace(host, local.cluster_domain_token, var.zone_name)]",
+            "owner => hosts",
+        )
+        msgs = publicsurface.diagnose(GREEN_TUNNEL, locals_text, GREEN_SAAS)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("Cluster Domain placeholder", msgs[0])
 
     def test_wildcard_hostname_in_tunnel_ingress_is_a_diagnostic(self) -> None:
         tunnel = GREEN_TUNNEL.replace(
