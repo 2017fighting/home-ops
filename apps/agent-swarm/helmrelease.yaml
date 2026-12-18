@@ -258,8 +258,8 @@ spec:
       # forge, so a GITHUB_EMAIL/GITHUB_NAME row in the dashboard wins and this pair
       # is decoration; both were deleted there on 2026-12-10 for exactly that reason.
       # Keep them deleted, or move the value here and delete the row.
-      githubName: 2017fighting
-      githubEmail: 2017fighting@users.noreply.github.com
+      githubName: RyanValor
+      githubEmail: hello@${cluster_domain}
       # Inventory the bundled catalog, auto-ENABLE nothing: the zero-config schedules
       # spend magpie quota on a timer nobody has read yet. Each is one toggle later.
       seedAutomationsEnabled: false
@@ -311,8 +311,11 @@ spec:
         # (`raenzo-agent-swarm[bot]`) — and `isBotAssignee` compares that login EXACTLY
         # against this alias list, with no `[bot]` stripping (src/github/mentions.ts:63).
         # Without it the app reads its own assignments, reviews and PRs as human ones,
-        # including the guard that stops its own review from notifying itself.
-        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot]
+        # including the guard that stops its own review from notifying itself. The App is
+        # owned by and installed on `2017fighting`; the dedicated account `RyanValor`
+        # holds `GITHUB_TOKEN` (the PAT fallback) and posts as itself, so both logins
+        # the swarm can post under are listed.
+        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],RyanValor
         # The tool caches of ADR-0070, on the one directory that survives a reschedule:
         # `/home/worker` is the IMAGE's, `/workspace/personal` is the agent's own claim, so a
         # `mise install` of a project's toolchain or uv's wheel cache would otherwise be
