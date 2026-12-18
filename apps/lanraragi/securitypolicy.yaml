@@ -14,11 +14,11 @@
 # This file is byte-identical across the four gated apps except the targetRef name; check 4c
 # asserts the extAuth block and that no non-gated app carries one.
 #
-# The `extAuth` block points at VoidAuth's forward-auth (ADR-0091 D3). The two headers VoidAuth
-# needs and Envoy does not send are added by infrastructure/edge/envoypatchpolicy.yaml, which
-# patches all four of these filters by index — 0..3 in name order (lanraragi, neokikoeru,
-# qbittorrent, syncthing) — and check 4c pins the count, because a fifth policy or an app
-# renamed into the middle would shift them.
+# The `extAuth` block points at VoidAuth's forward-auth (ADR-0091 D3). No headers are patched
+# and no path is overridden: the pinned fork image carries voidauth/voidauth#708, where
+# `forwardAuthUrl` falls back to Host / protocol / the request path (mount prefix stripped) and
+# `router.all` accepts every method Envoy's ext_authz sends. The EnvoyPatchPolicy that supplied
+# x-forwarded-host and x-forwarded-uri is deleted (ADR-0091 D4).
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:

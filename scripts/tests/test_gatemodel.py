@@ -1,10 +1,9 @@
 """The Gate Model's contract (`scripts/gatemodel.py`): pure inputs in, diagnostics out.
 
 SEAM — `gatemodel.diagnose(...)` and the per-check pure entry points over `HostClasses`,
-`HTTPRoute` docs, `SecurityPolicy`, `ClientTrafficPolicy`, the forwarded-header
-`EnvoyPatchPolicy` and the EnvoyGateway chart text, without `FixtureTree` or `Snapshot`.
-(The policy table is VoidAuth's ProxyAuth Domain table — database state the model cannot
-read; the gate shape and the runbook are what lint can weigh, ADR-0091 D3.)
+`HTTPRoute` docs, `SecurityPolicy` and `ClientTrafficPolicy`, without `FixtureTree` or
+`Snapshot`. (The policy table is VoidAuth's ProxyAuth Domain table — database state the model
+cannot read; the gate shape and the runbook are what lint can weigh, ADR-0091 D3.)
 
 Usage: uv run scripts/tests/test_gatemodel.py   (a stage of validate:checks)
 """
@@ -74,50 +73,6 @@ def _green_sp() -> dict:
     }
 
 
-def _green_epp() -> dict:
-    """The EnvoyPatchPolicy that supplies VoidAuth's two X-Forwarded-* headers (ADR-0091 D4)."""
-    return {
-        "apiVersion": "gateway.envoyproxy.io/v1alpha1",
-        "kind": "EnvoyPatchPolicy",
-        "metadata": {"name": "ext-auth-forwarded-headers", "namespace": "networking"},
-        "spec": {
-            "targetRef": {"kind": "Gateway", "name": "edge"},
-            "type": "JSONPatch",
-            "jsonPatches": [
-                {
-                    "name": gatemodel.PATCH_LISTENER,
-                    "operation": {
-                        "op": "add",
-                        "path": gatemodel.PATCH_PATH_FMT.format(index=0),
-                        "value": [
-                            {"key": "x-forwarded-host", "value": "%REQ(HOST)%"},
-                            {"key": "x-forwarded-uri", "value": "%REQ(:PATH)%"},
-                        ],
-                    },
-                },
-                {
-                    "name": gatemodel.PATCH_LISTENER,
-                    "operation": {
-                        "op": "remove",
-                        "path": gatemodel.PATCH_SERVICE_FMT.format(index=0) + "/path_prefix",
-                    },
-                },
-                {
-                    "name": gatemodel.PATCH_LISTENER,
-                    "operation": {
-                        "op": "add",
-                        "path": gatemodel.PATCH_SERVICE_FMT.format(index=0) + "/path_override",
-                        "value": "/api/authz/forward-auth",
-                    },
-                },
-            ],
-        },
-    }
-
-
-_GREEN_CHART = "config:\n  envoyGateway:\n    extensionApis:\n      enableEnvoyPatchPolicy: true\n"
-
-
 def _gp(doc: object, app: str = "spine", gated: tuple[str, ...] = ("spine",)) -> tuple[str, ...]:
     """diagnose_gate_policy over one app's securitypolicy.yaml (the gate is per gated app)."""
     return gatemodel.diagnose_gate_policy({f"apps/{app}/securitypolicy.yaml": doc}, list(gated))
@@ -181,9 +136,7 @@ class GateModelTest(unittest.TestCase):
             _green_ctp(),
             security_policy_docs={"apps/spine/securitypolicy.yaml": _green_sp()},
             gateway_security_policy_doc=None,
-            envoy_patch_policy_doc=_green_epp(),
             envoy_proxy_doc={"spec": {}},
-            envoy_gateway_chart_text=_GREEN_CHART,
         )
         self.assertEqual(diags, (), diags)
 
@@ -298,63 +251,6 @@ class GateModelTest(unittest.TestCase):
         self.assertEqual(len(msgs), 1, msgs)
         self.assertIn("extAuth.failOpen must be present and false", msgs[0])
 
-    def test_the_patch_adds_the_two_headers_voidauth_needs(self):
-        msgs = gatemodel.diagnose_forwarded_headers_patch(None)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("envoypatchpolicy.yaml is missing", msgs[0])
-
-        wrong_listener = _green_epp()
-        wrong_listener["spec"]["jsonPatches"][0]["name"] = "networking/edge/other"
-        msgs = gatemodel.diagnose_forwarded_headers_patch(wrong_listener)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("no jsonPatch targets listener", msgs[0])
-
-        wrong_path = _green_epp()
-        wrong_path["spec"]["jsonPatches"][0]["operation"]["path"] = "/filter_chains/0"
-        msgs = gatemodel.diagnose_forwarded_headers_patch(wrong_path)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("no jsonPatch targets listener", msgs[0])
-
-        replaced = _green_epp()
-        replaced["spec"]["jsonPatches"][0]["operation"]["op"] = "replace"
-        msgs = gatemodel.diagnose_forwarded_headers_patch(replaced)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("must be `add`", msgs[0])
-
-        wrong_value = _green_epp()
-        wrong_value["spec"]["jsonPatches"][0]["operation"]["value"][0]["value"] = "$host$"
-        msgs = gatemodel.diagnose_forwarded_headers_patch(wrong_value)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("headers_to_add must carry 'x-forwarded-host' = '%REQ(HOST)%'", msgs[0])
-
-        extra = _green_epp()
-        extra["spec"]["jsonPatches"][0]["operation"]["value"].append(
-            {"key": "x-forwarded-proto", "value": "%REQ(X-FORWARDED-PROTO)%"}
-        )
-        msgs = gatemodel.diagnose_forwarded_headers_patch(extra)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("headers_to_add carries ['x-forwarded-proto']", msgs[0])
-
-        no_remove = _green_epp()
-        no_remove["spec"]["jsonPatches"] = [
-            p_ for p_ in no_remove["spec"]["jsonPatches"]
-            if not (p_["operation"]["op"] == "remove")
-        ]
-        msgs = gatemodel.diagnose_forwarded_headers_patch(no_remove)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("no remove patch for", msgs[0])
-
-        no_override = _green_epp()
-        no_override["spec"]["jsonPatches"] = [
-            p_ for p_ in no_override["spec"]["jsonPatches"]
-            if not (p_["operation"]["op"] == "add" and p_["operation"]["path"].endswith("/path_override"))
-        ]
-        msgs = gatemodel.diagnose_forwarded_headers_patch(no_override)
-        self.assertEqual(len(msgs), 1, msgs)
-        self.assertIn("path_override", msgs[0])
-
-        self.assertEqual(gatemodel.diagnose_forwarded_headers_patch(_green_epp()), ())
-
     def test_the_gate_is_per_gated_route(self):
         # a Gateway-scoped extAuth asks every route; VoidAuth's ProxyAuth has no bypass.
         gw = gatemodel.diagnose_gate_policy(
@@ -370,7 +266,7 @@ class GateModelTest(unittest.TestCase):
         self.assertEqual(len(missing), 1, missing)
         self.assertIn("apps/spine/securitypolicy.yaml is missing", missing[0])
 
-        # a non-gated app carrying extAuth breaks its own clients and shifts the patch indices
+        # a non-gated app carrying extAuth breaks its own clients
         non_gated = gatemodel.diagnose_gate_policy(
             {"apps/spine/securitypolicy.yaml": _green_sp(), "apps/other/securitypolicy.yaml": _green_sp()},
             ["spine"],
@@ -382,26 +278,6 @@ class GateModelTest(unittest.TestCase):
             {"apps/spine/securitypolicy.yaml": _green_sp()}, ["spine"]
         )
         self.assertEqual(green, ())
-
-        # the patch must carry one entry per gated filter: with 2 gated apps index 1 is required
-        epp = _green_epp()
-        msgs = gatemodel.diagnose_forwarded_headers_patch(epp, gated_count=2)
-        self.assertEqual(len(msgs), 3, msgs)
-        joined = "\n".join(msgs)
-        self.assertIn("filter index 1", joined)
-        self.assertIn("headers_to_add", joined)
-        self.assertIn("path_override", joined)
-
-    def test_the_patch_switch_must_be_on(self):
-        off = gatemodel.diagnose_patch_switch(
-            "config:\n  envoyGateway:\n    extensionApis:\n      enableEnvoyPatchPolicy: false\n"
-        )
-        self.assertTrue(isinstance(off, tuple) and len(off) == 1, off)
-        self.assertIn("enableEnvoyPatchPolicy must be true", off[0])
-
-        self.assertEqual(gatemodel.diagnose_patch_switch(_GREEN_CHART), ())
-
-        self.assertEqual(gatemodel.diagnose_patch_switch(), ())
 
     def test_retired_route_filters_flags_legacy_filter_and_bad_shapes(self):
         route_rules = [
@@ -461,10 +337,8 @@ class TotalTest(unittest.TestCase):
 
     def test_every_broken_shape_answers_a_diagnostic_list(self):
         for doc in (None, 7, {}, {"spec": 7}, {"metadata": 7, "spec": {}}, {"spec": {"extAuth": 7}}):
-            self.assertIsInstance(gatemodel.diagnose_forwarded_headers_patch(doc), tuple)
             self.assertIsInstance(gatemodel.diagnose_ext_auth_source(doc), tuple)
             self.assertIsInstance(_gp(doc), tuple)
-            self.assertIsInstance(gatemodel.diagnose_patch_switch(doc), tuple)
 
 
 if __name__ == "__main__":

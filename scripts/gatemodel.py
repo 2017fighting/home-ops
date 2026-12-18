@@ -1,10 +1,9 @@
-"""The Gate Model: Gate Class, Envoy policy, the forwarded-header patch and ClientTrafficPolicy.
+"""The Gate Model: Gate Class, Envoy policy and ClientTrafficPolicy.
 
 PURE INPUTS IN, DIAGNOSTICS OUT — keeps the Gate Class placement (`route_class`), the
-`SecurityPolicy` shape (`gate_policy`), retired route filters, the `ClientTrafficPolicy` XFF
-trust, and the EnvoyPatchPolicy that supplies VoidAuth's two headers (ADR-0091 D4) behind one
-module over plain data (`HostClasses`, parsed YAML documents), leaving `scripts/checks/gate.py`
-as thin `Snapshot` adapters.
+`SecurityPolicy` shape (`gate_policy`), retired route filters, and the `ClientTrafficPolicy`
+XFF trust behind one module over plain data (`HostClasses`, parsed YAML documents), leaving
+`scripts/checks/gate.py` as thin `Snapshot` adapters.
 
 WHERE THE POLICY TABLE IS (ADR-0091 D3). It was Authelia's `access_control`, Casdoor's
 `init_data.json` `sites[]` (ADR-0078), OPA's `hosts.json` (ADR-0085), and it is now VoidAuth's
@@ -54,9 +53,7 @@ class GatePaths:
 
     security_policy: str = DEFAULT_SECURITY_POLICY_PATH
     client_traffic_policy: str = DEFAULT_CLIENT_TRAFFIC_POLICY_PATH
-    envoy_patch_policy: str = "infrastructure/edge/envoypatchpolicy.yaml"
     envoy_proxy: str = "infrastructure/edge/envoyproxy.yaml"
-    envoy_gateway_chart: str = "infrastructure/envoy-gateway/helmrelease.yaml"
 
 
 @dataclass(frozen=True)
@@ -357,7 +354,7 @@ def diagnose_gate_policy(
             out.append(
                 f"{rel}: carries an extAuth block but the row is not `gated` — re-enabling the "
                 f"gate on a sso/native/machine name refuses its clients (VoidAuth's ProxyAuth "
-                f"has no bypass) and shifts the EnvoyPatchPolicy's filter indices "
+                f"has no bypass), and only the four gated rows may carry extAuth "
                 f"(ADR-0091 D3 amended)"
             )
     return tuple(out)
@@ -525,194 +522,6 @@ def diagnose_ext_auth_source(
     return tuple(out)
 
 
-# ------------------------------------------- 4c. the forwarded-header patch (ADR-0091 D4)
-
-# What VoidAuth's forward-auth reads and Envoy's ext_authz subrequest lacks: two headers,
-# supplied by an EnvoyPatchPolicy through `http_service.authorization_request.headers_to_add`.
-FORWARDED_HEADERS = {
-    "x-forwarded-host": "%REQ(HOST)%",
-    # The ORIGINAL request path. Not X-ENVOY-ORIGINAL-PATH — that header exists only when
-    # something rewrites the path, and nothing does; measured 2026-12-18, it came back empty
-    # and VoidAuth built proxyauth_url as the bare origin.
-    "x-forwarded-uri": "%REQ(:PATH)%",
-}
-# The slot the patch writes to. Envoy Gateway renders each SecurityPolicy's ext_authz as its
-# own HTTP filter under the listener's connection manager in NAME order, so with exactly one
-# policy targeting the edge the chain is `[ext_authz/…/edge-ext-auth, router]` and index 0 is
-# that filter. Measured on the live data plane 2026-12-18.
-PATCH_LISTENER = "networking/edge/websecure"
-# One EnvoyPatchPolicy patch per ext_authz filter, at index i: the gate is the four gated apps'
-# route-scoped SecurityPolicies (ADR-0091 D3 amended), sorted by name to indices 0..3.
-PATCH_SERVICE_FMT = (
-    "/filter_chains/0/filters/0/typed_config/http_filters/{index}/typed_config/http_service"
-)
-PATCH_PATH_FMT = PATCH_SERVICE_FMT + "/authorization_request/headers_to_add"
-
-
-def _patch_identity(epp_file: str, epp: object) -> list[str]:
-    out: list[str] = []
-    metadata = yamlshape.read_mapping(
-        out,
-        epp_file,
-        epp,
-        "metadata",
-        why="the namespace this policy lives in cannot be read, so whether it is the patch "
-        "in `networking` that targets the edge is not weighed here",
-    )
-    if metadata is None:
-        return out
-    kind = epp.get("kind") if isinstance(epp, Mapping) else None
-    if kind != "EnvoyPatchPolicy" or metadata.get("namespace") != "networking":
-        return [f"{epp_file} must declare an EnvoyPatchPolicy in `networking`"]
-    return []
-
-
-def _patch_target_and_type(epp_file: str, spec: dict) -> list[str]:
-    out: list[str] = []
-    target = yamlshape.read_mapping(
-        out,
-        epp_file,
-        spec,
-        "targetRef",
-        why="which Gateway this patch applies to cannot be read, so whether the edge is "
-        "the object it patches is not weighed here",
-    )
-    if target is not None and not (
-        target.get("kind") == "Gateway" and target.get("name") == "edge"
-    ):
-        out.append(f"{epp_file}: targetRef must name Gateway `edge`")
-    if spec.get("type") != "JSONPatch":
-        out.append(
-            f"{epp_file}: type must be JSONPatch — the only type Envoy Gateway offers, and "
-            f"the one the positional path below is written for"
-        )
-    return out
-
-
-def _patch_operation(epp_file: str, spec: dict, gated_count: int) -> list[str]:
-    out: list[str] = []
-    patches = yamlshape.read_list(
-        out,
-        epp_file,
-        spec,
-        "jsonPatches",
-        why="the patches cannot be read, so whether they add the two headers VoidAuth needs "
-        "to each of the gate's filters cannot be weighed here",
-    )
-    if patches is None:
-        return out
-    rows, errs = yamlshape.items(patches, "jsonPatches", dict)
-    if errs:
-        return [err.format(epp_file, "a patch that is not a mapping adds nothing") for err in errs]
-    ops_by_key = {
-        (op.get("op"), op.get("path")): op
-        for _, patch in rows
-        if patch.get("name") == PATCH_LISTENER
-        for op in [patch.get("operation")]
-        if isinstance(op, Mapping)
-    }
-    ops_by_path = {path_: op for (_, path_), op in ops_by_key.items()}
-    for index in range(gated_count):
-        service = PATCH_SERVICE_FMT.format(index=index)
-        if ("remove", service + "/path_prefix") not in ops_by_key:
-            out.append(
-                f"{epp_file}: no remove patch for {service + '/path_prefix'!r} (filter index "
-                f"{index}) — Envoy's HTTP ext_authz APPENDS the request path to path_prefix, so "
-                f"/rest/noop reaches VoidAuth as /api/authz/forward-auth/rest/noop and Express "
-                f"answers 404 for every path but / (measured 2026-12-18)"
-            )
-        path_override = ops_by_key.get(("add", service + "/path_override"))
-        if path_override is None or path_override.get("value") != VOIDAUTH_PATH:
-            out.append(
-                f"{epp_file}: filter index {index} needs add {service + '/path_override'!r} = "
-                f"{VOIDAUTH_PATH!r} — with path_prefix removed the auth request must land on the "
-                f"one route; the original path travels in x-forwarded-uri"
-            )
-        want_path = PATCH_PATH_FMT.format(index=index)
-        op = ops_by_path.get(want_path)
-        if op is None:
-            out.append(
-                f"{epp_file}: no jsonPatch targets listener {PATCH_LISTENER!r} at path "
-                f"{want_path!r} (filter index {index}) — VoidAuth's forward-auth answers 400 "
-                f"without x-forwarded-host and x-forwarded-uri, and there is one ext_authz "
-                f"filter per gated app (ADR-0091 D4)"
-            )
-            continue
-        if op.get("op") != "add":
-            out.append(
-                f"{epp_file}: the operation at {want_path!r} must be `add` — the field is absent "
-                f"until the patch creates it; `replace` on a missing path is rejected and the "
-                f"gate ships without the headers, with nothing red anywhere"
-            )
-        value = op.get("value")
-        entries, errs = yamlshape.list_of(
-            value,
-            kind=Mapping,
-            prefix="jsonPatches[].operation.value",
-            want_list="a list of {key, value} header entries",
-            want_item="a {key, value} header entry",
-        )
-        if errs:
-            out.extend(err.format(epp_file, "a header entry that is not a mapping adds nothing") for err in errs)
-            continue
-        assert entries is not None
-        got = {e.get("key"): e.get("value") for _, e in entries}
-        for name, want in FORWARDED_HEADERS.items():
-            if got.get(name) != want:
-                out.append(
-                    f"{epp_file}: headers_to_add must carry {name!r} = {want!r} (found {got.get(name)!r}) "
-                    f"— Envoy's command operators are what turn the subrequest's own Host and "
-                    f"pre-mount path into the X-Forwarded-* VoidAuth reads"
-                )
-        extra = set(got) - set(FORWARDED_HEADERS)
-        if extra:
-            out.append(f"{epp_file}: headers_to_add carries {sorted(extra)} — nothing reads them; the patch is two lines on purpose")
-    return out
-
-
-def diagnose_forwarded_headers_patch(
-    epp_doc: object | None,
-    *,
-    path: str = "infrastructure/edge/envoypatchpolicy.yaml",
-    gated_count: int = 1,
-) -> tuple[str, ...]:
-    """Assert the EnvoyPatchPolicy that gives VoidAuth the two headers Envoy withholds."""
-    if epp_doc is None:
-        return (
-            f"{path} is missing — VoidAuth's forward-auth reads x-forwarded-host and "
-            f"x-forwarded-uri, Envoy's ext_authz subrequest carries neither, and no other field "
-            f"this repo can write reaches it (ADR-0091 D4)",
-        )
-    out = _patch_identity(path, epp_doc)
-    spec = yamlshape.read_mapping(
-        out,
-        path,
-        epp_doc,
-        "spec",
-        why="the targetRef, the type and the jsonPatches cannot be read here, so none of "
-        "them is weighed",
-    )
-    if spec is None:
-        return tuple(out)
-    out.extend(_patch_target_and_type(path, spec))
-    out.extend(_patch_operation(path, spec, gated_count))
-    return tuple(out)
-
-
-def diagnose_patch_switch(chart_text: object = UNSET) -> tuple[str, ...]:
-    """EnvoyPatchPolicy is reconciled only when EnvoyGateway enables it — assert the switch is on."""
-    if chart_text is UNSET or chart_text is None:
-        return ()
-    if "enableEnvoyPatchPolicy: true" not in str(chart_text).replace('"', "").replace("'", ""):
-        return (
-            "infrastructure/envoy-gateway/helmrelease.yaml: config.envoyGateway.extensionApis."
-            "enableEnvoyPatchPolicy must be true — without it the EnvoyPatchPolicy is Accepted=False "
-            "with `EnvoyPatchPolicy is disabled in the EnvoyGateway configuration`, the headers "
-            "never reach VoidAuth, and every gated name answers 400 from the auth server",
-        )
-    return ()
-
-
 def gated_owners(gate: hostclass.HostClasses) -> list[str]:
     """The owners of the `gated` rows — computed off the Host Classes, never a second list."""
     out: set[str] = set()
@@ -738,9 +547,7 @@ def diagnose(
     paths: GatePaths = GatePaths(),
     security_policy_docs: Mapping[str, object] | None = None,
     gateway_security_policy_doc: object = UNSET,
-    envoy_patch_policy_doc: object = UNSET,
     envoy_proxy_doc: object = UNSET,
-    envoy_gateway_chart_text: object = UNSET,
 ) -> tuple[GateDiagnostic, ...]:
     """Run every Gate Class / Ext Auth assertion in report order."""
     out: list[GateDiagnostic] = []
@@ -769,17 +576,5 @@ def diagnose(
         for msg in diagnose_ext_auth_source(
             client_traffic_policy_doc, ctp_path=paths.client_traffic_policy
         )
-    )
-    if envoy_patch_policy_doc is UNSET:
-        envoy_patch_policy_doc = None
-    out.extend(
-        GateDiagnostic("ext_auth_source", "edge", msg)
-        for msg in diagnose_forwarded_headers_patch(
-            envoy_patch_policy_doc, path=paths.envoy_patch_policy, gated_count=max(len(gated), 1)
-        )
-    )
-    out.extend(
-        GateDiagnostic("ext_auth_source", "edge", msg)
-        for msg in diagnose_patch_switch(envoy_gateway_chart_text)
     )
     return tuple(out)

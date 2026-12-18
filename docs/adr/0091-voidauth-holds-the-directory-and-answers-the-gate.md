@@ -16,7 +16,8 @@ soak in a fourth.
 > `gate-oidc` policies and the oauth2 filter they carried — leaving exactly one filter before
 > `router`, at index 0. Lint check 4c asserts that shape (one policy with `extAuth`, no
 > `filterOrder`); a second one would move the index under the patch and the gate would go dark
-> with nothing red anywhere.
+> with nothing red anywhere. (The index arithmetic is history: the third amendment below deletes
+> the EnvoyPatchPolicy with the fork image.)
 
 ## The problem
 
@@ -103,11 +104,15 @@ leaves the lint's reach for the first time since ADR-0078. That is the same trad
 made for clients and it is accepted deliberately: the alternative is the three-component gate
 this ADR retires. What replaces the assertion is a **runbook** (`docs/agents/commands.md`)
 that states the four rows — one gated hostname each, groups `[auth_admins]` — and a lint check
-(4c, rewritten) that still holds the Gateway policy's shape: `extAuth.http` reaches VoidAuth,
-the two `headers_to_add` names are present in the patch below, and no gated row's
-`gateGroups` names a group other than `auth_admins`.
+(4c, rewritten) that still holds the policy's shape: `extAuth.http` reaches VoidAuth,
+fail-closed, and no gated row's `gateGroups` names a group other than `auth_admins`. The
+patch assertions it once carried were deleted with the EnvoyPatchPolicy (third amendment).
 
-### D4 — One EnvoyPatchPolicy supplies the two headers
+### D4 — One EnvoyPatchPolicy supplies the two headers (superseded 2026-12-18)
+
+**Superseded by the third amendment below.** The fork image carrying `voidauth/voidauth#708`
+made the patch unnecessary and both the patch and the switch were deleted; the text below
+records why the patch existed and what the switch cost.
 
 `extensionApis.enableEnvoyPatchPolicy: true` on the EnvoyGateway config (the chart's
 `config.envoyGateway`), and one `EnvoyPatchPolicy` targeting Gateway `edge` adds, to the
@@ -238,7 +243,7 @@ shape `gate-oidc` had under ADR-0085 minus the oidc block:
   `http_filters/{0..3}` (name order: lanraragi, neokikoeru, qbittorrent, syncthing), same
   value. Check 4c asserts the count (exactly the gated rows carry `extAuth`) and the four
   indices — a fifth policy or an app renamed into the middle shifts them and the gate goes
-  dark with nothing red.
+  dark with nothing red. The patch was deleted by the third amendment below.
 - The Gate Class vocabulary is unchanged: `gated` is the row that carries the policy; `sso`,
   `native` and `machine` carry none.
 
@@ -251,7 +256,8 @@ on each of the four filters, so the auth request always lands on the one route. 
 original path travels in `x-forwarded-uri` as **`%REQ(:PATH)%`**, not
 `%REQ(X-ENVOY-ORIGINAL-PATH?)%` — that header is set only when something rewrites the path,
 and nothing does; it came back empty, and VoidAuth built `proxyauth_url` as the bare origin,
-losing the destination path across the login. Check 4c asserts both.
+losing the destination path across the login. Check 4c asserts both. (The patch was deleted by
+the third amendment below; check 4c no longer asserts it.)
 
 Two things recorded because the code cannot: the proxy_auth table is the gate's only record of
 which names are asked (a `synthhing.<zone>/*` typo made syncthing answer forbidden with
@@ -259,18 +265,35 @@ nothing red — the runbook's list-all query is how it was found), and a user ac
 `mfaRequired` set cannot log in by password alone, which also stops a password-only admin API
 session (the bootstrap script) from calling `/api/admin/*`.
 
+**Amendment (2026-12-18, third) — the patch is deleted; the fallback is in the fork image.**
+Upstream `voidauth/voidauth#708` (branch `2017fighting/voidauth:support-x-forwarded-host`,
+`bc9c820`) adds both fixes D4 needed: `forwardAuthUrl` falls back to `Host`, `req.protocol` and
+`req.originalUrl` with the `/api/authz/forward-auth` mount prefix stripped, and the route is
+`router.all(/^\/authz\/forward-auth(?:\/|$)/i)` so POST/PUT/DELETE no longer 404 at the gate (the
+live defect measured 2026-12-18). The upstream release is not out yet, so `apps/voidauth` pins
+`ghcr.io/2017fighting/voidauth:v1.19.4-r1@sha256:b1293eaa8a3ce4d717d20538c31fb0f90b37d6f00b07c9968501d81c68c2583e`, a fork build of that commit, and
+`infrastructure/edge/envoypatchpolicy.yaml` and
+`config.envoyGateway.extensionApis.enableEnvoyPatchPolicy` are deleted. The four
+`apps/<app>/securitypolicy.yaml` keep `extAuth.http.path: /api/authz/forward-auth` and
+`headersToExtAuth` unchanged; Envoy still appends the request path to the prefix, and the fork
+handler strips it. Check 4c drops the patch and switch assertions and keeps only that each
+gated row carries a policy, no non-gated app carries `extAuth`, no Gateway-scoped `extAuth`
+exists, and the `ClientTrafficPolicy` CIDR is the pod network. The exit condition remains: move
+back to `ghcr.io/voidauth/voidauth` when a release carries #708 and delete the fork pin.
+
 ## Consequences
 
 - Two components and one CronJob fewer on the identity path: no OPA, no `edge` client, no
-  `rauthy-pam-sync`, no `filterOrder`. The gate is one `SecurityPolicy` plus one two-line patch.
+  `rauthy-pam-sync`, no `filterOrder`. The gate is one `SecurityPolicy` per gated route, with
+  no EnvoyPatchPolicy left.
 - **The policy table leaves git.** Lint 4c's `hosts.json` assertion has no subject; what
   remains is the policy's shape and the runbook. A ProxyAuth row edited in the UI is live
   immediately and invisible to review — the property ADR-0078 and ADR-0085 both fought for,
   given up for the single-component gate.
-- **One EnvoyPatchPolicy, and a cluster-wide switch to allow it.** The patch is position-
-  dependent and the gate is fail-closed, so an Envoy Gateway upgrade that reorders the filter
-  chain turns the edge dark until the index is re-measured. The runbook carries that as a
-  pre-upgrade step; the exit is the upstream PR.
+- **One EnvoyPatchPolicy, and a cluster-wide switch, until the fork image (superseded).** The
+  patch was position-dependent and the gate fail-closed, so an Envoy Gateway upgrade that
+  reorders the filter chain would turn the edge dark until the index was re-measured. The third
+  amendment deleted the patch and the switch with the fork image carrying #708.
 - LDAP is plain on the pod network, and a user who enables MFA gives up their own LDAP bind
   (D2). Both are choices Rauthy did not force and VoidAuth does; neither has a consumer who
   is hurt by it today.
@@ -296,5 +319,5 @@ session (the bootstrap script) from calling `/api/admin/*`.
   unmodified. But its access_control is keyed on its OWN session, so VoidAuth's login would
   not satisfy it — two credential stores again, the duplication ADR-0084 exists to remove.
 - **Wait for VoidAuth to ship the fallback before migrating.** The cleanest path and the one
-  the upstream PR is for; rejected as the *plan* only because it has no date. The patch is the
-  bridge, and the plan deletes it the day a release carries the fix.
+  the upstream PR is for; rejected as the *plan* only because it has no date. The patch was the
+  first bridge, replaced by the fork image carrying the fix (third amendment).

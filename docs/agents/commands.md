@@ -413,35 +413,21 @@ curl -sk -b "$JAR" https://auth.<zone>/api/admin/proxyauths | jq -r '.[] | "\(.d
 
 (the `$JAR` is the bootstrap script's session — `ls $TMPDIR/voidauth-bootstrap-*.cookies`.)
 
-**Before any Envoy Gateway upgrade: the patch is positional.** `infrastructure/edge/envoypatchpolicy.yaml`
-carries one patch per ext_authz filter at `http_filters/{0..3}` — the four gated apps'
-`apps/<app>/securitypolicy.yaml`, sorted by name (lanraragi, neokikoeru, qbittorrent, syncthing).
-The gate is opt-in per gated route (ADR-0091 D3 amended: VoidAuth's ProxyAuth has no bypass),
-and check 4c pins the count and the indices. An upgrade that changes how Envoy Gateway orders or
-names filters would move them, and the gate goes dark with nothing red. Read the live chain first:
+**The gate needs no Envoy Gateway upgrade step any more.** `infrastructure/edge/envoypatchpolicy.yaml`
+and `enableEnvoyPatchPolicy` were deleted 2026-12-18 when `apps/voidauth` moved to the fork image
+carrying voidauth/voidauth#708 (ADR-0091 D4 third amendment): VoidAuth's forward-auth falls back
+to Host / protocol / the original URL (stripping the `/api/authz/forward-auth` mount prefix Envoy
+appends) and accepts every HTTP method. The four `apps/<app>/securitypolicy.yaml` keep
+`extAuth.http.path: /api/authz/forward-auth` and `headersToExtAuth` unchanged, and check 4c keeps
+the per-gated-row policy assertions (each gated row has a policy, no non-gated app carries
+`extAuth`, no Gateway-scoped `extAuth`).
 
-```bash
-POD=$(kubectl -n envoy-gateway-system get pod -l gateway.envoyproxy.io/owning-gateway-name=edge -o jsonpath='{.items[0].metadata.name}')
-kubectl -n envoy-gateway-system port-forward pod/$POD 19000:19000 &
-curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
-  | jq -r '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters | to_entries[] | "[\(.key)] \(.value.name)"'
-# expected (4 ext_authz filters in name order, then router):
-#   [0] …ext_authz/securitypolicy/lanraragi/gate-ext-auth
-#   [1] …ext_authz/securitypolicy/neokikoeru/gate-ext-auth
-#   [2] …ext_authz/securitypolicy/qbittorrent/gate-ext-auth
-#   [3] …ext_authz/securitypolicy/syncthing/gate-ext-auth
-#   [4] envoy.filters.http.router
-# and the headers really are on each of them (the first shown):
-curl -s 'localhost:19000/config_dump?resource=dynamic_listeners' \
-  | jq -c '.configs[] | select(.name=="networking/edge/websecure") | .active_state.listener.filter_chains[0].filters[0].typed_config.http_filters[0].typed_config.http_service | {path_override, headers_to_add: .authorization_request.headers_to_add}'
-```
-
-A gated name answering **404** on every path but `/` is `path_prefix` back: Envoy appends the request path to it, and VoidAuth answers only `/api/authz/forward-auth`; the EPP's `path_override` patch is what fixes it. A gated name answering **400** from `auth.<zone>` is the two headers not arriving: a `name`
-instead of `key` in the patch value (Envoy fails the xDS unmarshal and rejects the whole
-listener — every route 400), the switch (`enableEnvoyPatchPolicy` on the EnvoyGateway config),
-or the index (the chain above). A **forbidden?reason=proxyauth_domain_no_match** on a gated name
-is its ProxyAuth Domain row missing or misspelled (a `synthhing.<zone>/*` typo did exactly
-that) — the list query above is how to see it.
+A **forbidden?reason=proxyauth_domain_no_match** on a gated name is its ProxyAuth Domain row
+missing or misspelled (a `synthhing.<zone>/*` typo did exactly that) — the list query above is
+how to see it. A gated name answering **400** on GET or **404** on POST/PUT/DELETE from
+`auth.<zone>` means the pod is running an image without #708 — check
+`apps/voidauth/helmrelease.yaml`'s pinned digest; upstream 1.19.4 lacks the fallback and answers
+404 for every path but `/` once Envoy appends the prefix.
 
 ### Two facts that cost time to learn
 

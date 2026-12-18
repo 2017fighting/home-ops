@@ -419,52 +419,6 @@ SPINE: dict[str, str] = {
                 - Remote-Name
                 - Remote-Groups
         """,
-    # The two headers VoidAuth's forward-auth needs and Envoy does not send (ADR-0091 D4).
-    "infrastructure/edge/envoypatchpolicy.yaml": """\
-        apiVersion: gateway.envoyproxy.io/v1alpha1
-        kind: EnvoyPatchPolicy
-        metadata:
-          name: ext-auth-forwarded-headers
-          namespace: networking
-        spec:
-          targetRef:
-            kind: Gateway
-            name: edge
-          type: JSONPatch
-          jsonPatches:
-            - name: networking/edge/websecure
-              operation:
-                op: add
-                path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/authorization_request/headers_to_add
-                value:
-                  - key: x-forwarded-host
-                    value: "%REQ(HOST)%"
-                  - key: x-forwarded-uri
-                    value: "%REQ(:PATH)%"
-            - name: networking/edge/websecure
-              operation:
-                op: remove
-                path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/path_prefix
-            - name: networking/edge/websecure
-              operation:
-                op: add
-                path: /filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/http_service/path_override
-                value: /api/authz/forward-auth
-        """,
-    # The cluster-wide switch EnvoyPatchPolicy needs (ADR-0091 D4).
-    "infrastructure/envoy-gateway/helmrelease.yaml": """\
-        apiVersion: helm.toolkit.fluxcd.io/v2
-        kind: HelmRelease
-        metadata:
-          name: envoy-gateway
-          namespace: envoy-gateway-system
-        spec:
-          values:
-            config:
-              envoyGateway:
-                extensionApis:
-                  enableEnvoyPatchPolicy: true
-        """,
     "infrastructure/edge/clienttrafficpolicy.yaml": """\
         apiVersion: gateway.envoyproxy.io/v1alpha1
         kind: ClientTrafficPolicy
@@ -2211,7 +2165,6 @@ class LintCheckTest(FixtureTree):
             kind: Kustomization
             resources:
               - clienttrafficpolicy.yaml
-              - envoypatchpolicy.yaml
             """,
         )
         # envoyproxy.yaml is now unlisted; nothing else in this tree changes.
@@ -2263,7 +2216,6 @@ class LintCheckTest(FixtureTree):
             kind: Kustomization
             resources:
               - clienttrafficpolicy.yaml
-              - envoypatchpolicy.yaml
             """,
         )
         self.patch("infrastructure/edge/envoyproxy.yaml", "apiVersion:", "# hand-applied: pinned\napiVersion:")
@@ -2337,7 +2289,6 @@ class LintCheckTest(FixtureTree):
             resources:
               - securitypolicy.yaml
               - clienttrafficpolicy.yaml
-              - envoypatchpolicy.yaml
             components:
               - components/tls-floor
             """,

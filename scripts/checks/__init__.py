@@ -110,7 +110,7 @@ from .storage_vip import vip_ownership as vip_ownership
 # The Gate Class is FOUR records (#411; ADR-0078 retired `authelia_oidc` and 2026-12-16
 # retired `gate_bypass`, both with Casdoor): `route_class`, `gate_policy`,
 # `retired_route_filters` and `ext_auth_source`. `gate_bypass` (4b) went with Casdoor's Site table on 2026-12-16 —
-# the policy table is OPA's `hosts.json`, weighed by `ext_auth_source` (4c).
+# the gate is weighed by `gate_policy` and `ext_auth_source` (4c).
 #
 # THE NUMBER COLUMN is a citation key, not a position: it is the string a document
 # writes after the word "check" (`Check.number`). Three things it deliberately is not:

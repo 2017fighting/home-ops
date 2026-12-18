@@ -16,8 +16,6 @@ import gatemodel
 import publicsurface
 from ._common import (
     EDGE,
-    ENVOY_GATEWAY_CHART,
-    ENVOY_PATCH_POLICY,
     _find,
     all_rows,
     hostclasses_of,
@@ -40,9 +38,7 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
     ctp_file = f"{EDGE}/clienttrafficpolicy.yaml"
     ctp_doc = snap.first_doc(snap.abs(ctp_file)) if snap.exists(ctp_file) else None
     ep_file = f"{EDGE}/envoyproxy.yaml"
-    epp_file = ENVOY_PATCH_POLICY
     ep_doc = snap.first_doc(snap.abs(ep_file)) if snap.exists(ep_file) else None
-    epp_doc = snap.first_doc(snap.abs(epp_file)) if snap.exists(epp_file) else None
     # The GATEWAY-level policy is asserted ABSENT with extAuth (ADR-0091 D3 amended): the gate
     # is each gated row's own apps/<app>/securitypolicy.yaml, collected below.
     gateway_sp_doc = snap.first_doc(snap.abs(sp_file)) if snap.exists(sp_file) else None
@@ -53,9 +49,6 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
             doc = snap.first_doc(snap.abs(rel))
             if doc is not None:
                 security_policy_docs[rel] = doc
-    chart_text = (
-        snap.read_text(snap.abs(ENVOY_GATEWAY_CHART)) if ENVOY_GATEWAY_CHART in snap.tracked else None
-    )
     route_rules = [(route.rel, route.rule_mappings) for route in routes]
     diagnostics = gatemodel.diagnose(
         resolved_gate,
@@ -65,15 +58,11 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
         paths=gatemodel.GatePaths(
             security_policy=sp_file,
             client_traffic_policy=ctp_file,
-            envoy_patch_policy=epp_file,
             envoy_proxy=ep_file,
-            envoy_gateway_chart=ENVOY_GATEWAY_CHART,
         ),
         security_policy_docs=security_policy_docs,
         gateway_security_policy_doc=gateway_sp_doc,
-        envoy_patch_policy_doc=epp_doc,
         envoy_proxy_doc=ep_doc,
-        envoy_gateway_chart_text=chart_text,
     )
     grouped: dict[str, list[Finding]] = {name: [] for name in GATE_CHECKS}
     for diag in diagnostics:

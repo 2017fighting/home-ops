@@ -40,9 +40,10 @@ spec:
   # NO `filterOrder` (ADR-0091 D3). ADR-0085 D3 moved `oauth2` above `ext_authz` because the
   # authorizer (OPA) had to see the ID token the authenticator (Envoy's oidc filter) forwarded;
   # both retired with the four `gate-oidc` route policies, and VoidAuth's ProxyAuth does its own
-  # login redirect inside the one ext_authz filter that is left. The chain is
-  # `[ext_authz/securitypolicy/networking/edge-ext-auth, router]`, and `envoypatchpolicy.yaml`
-  # writes to index 0 of it — a filter added here would shift that index.
+  # login redirect inside each ext_authz filter. The chain carries one `ext_authz` filter per
+  # gated app's `apps/<app>/securitypolicy.yaml` (name order) then `router`; no `filterOrder` is
+  # set, and the EnvoyPatchPolicy that once addressed those filters by index was deleted when
+  # the fork image carrying voidauth#708 landed (ADR-0091 D4).
   provider:
     type: Kubernetes
     kubernetes:

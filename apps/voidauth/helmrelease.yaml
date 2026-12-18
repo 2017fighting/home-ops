@@ -31,8 +31,12 @@
 # CLI mints a new one: `kubectl -n voidauth exec deploy/voidauth -- node ./dist/index.mjs
 # user password-reset auth_admin`.
 #
-# Image ghcr.io/voidauth/voidauth — upstream's own registry, pinned tag (ADR-0026).
-# The image runs as root by default (`USER 0:0` in its Dockerfile); we run it as 1000.
+# Image ghcr.io/2017fighting/voidauth — the fork build carrying voidauth/voidauth#708
+# (forward-auth falls back to Host / protocol / original path, and accepts any HTTP method),
+# pinned by digest (ADR-0026; ADR-0091 D4). Return to upstream's ghcr.io/voidauth/voidauth when
+# a release carries #708; until then the EPP is deleted and this image is what makes the gate
+# work on every method. The image runs as root by default (`USER 0:0` in its Dockerfile); we
+# run it as 1000.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -70,8 +74,8 @@ spec:
           # (the dhi.io base has no shell to `cp` with).
           seed-theme:
             image:
-              repository: ghcr.io/voidauth/voidauth
-              tag: "1.19.4"
+              repository: ghcr.io/2017fighting/voidauth
+              tag: "v1.19.4-r1@sha256:b1293eaa8a3ce4d717d20538c31fb0f90b37d6f00b07c9968501d81c68c2583e"
               pullPolicy: IfNotPresent
             command:
               - node
@@ -88,8 +92,8 @@ spec:
         containers:
           app:
             image:
-              repository: ghcr.io/voidauth/voidauth
-              tag: "1.19.4"
+              repository: ghcr.io/2017fighting/voidauth
+              tag: "v1.19.4-r1@sha256:b1293eaa8a3ce4d717d20538c31fb0f90b37d6f00b07c9968501d81c68c2583e"
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
