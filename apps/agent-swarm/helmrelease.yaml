@@ -209,10 +209,16 @@ spec:
     # the `GIT_AUTHOR_*` export still present); r6 is the first patched build and r7 adds the
     # host normalization that made the ssh/scp includes match. A tag below the first patched
     # one of its base silently restores the one-identity-per-pod behaviour.
+    #
+    # A SECOND PATCH RIDES THE SAME FILE (ADR-0092): `patches/0002` configures SSH commit
+    # signing from the Secret mounted by the `git-signing-key` postRenderer below, and applies
+    # ON TOP OF 0001. A tag built before 0002 merged has no signing block at all — the pools
+    # still commit, just unsigned, and the boot log has no `Git commit signing:` line either
+    # way it prints on/off. Bump this tag after the publish that includes patches/0002.
     workerImage:
       registry: ghcr.io
       repository: 2017fighting/agent-swarm-worker
-      tag: v2.19.6-r13 # published 2026-12-10, run #7 (upstream base 2.18.1 + this layer + patches/0001)
+      tag: v2.20.0-r17 # published 2026-12-18, run #17 (upstream base 2.20.0 + this layer + patches/0001 + patches/0002)
       pullPolicy: IfNotPresent
 
     # The pools' tool caches, pointed at the one directory that survives a restart. Pools are
@@ -600,6 +606,31 @@ spec:
                   name: pi-models
                   mountPath: /home/worker/.pi/agent/models.json
                   subPath: models.json
+          # THE COMMIT-SIGNING KEY (ADR-0092). Every pool signs its commits with the
+          # one SSH key in `agent-swarm-git-signing` (the SOPS Secret beside this
+          # file); patches/0002 in 2017fighting/agent-swarm-images copies this mounted
+          # file to a worker-owned 0600 file and turns on gpg.format=ssh +
+          # user.signingkey + commit.gpgsign. The mount is 0400/root-readable on
+          # purpose: ssh-keygen refuses a key any other user can read, so the copy —
+          # not the Secret file — is what git signs with. Not mounted on the API,
+          # which never commits.
+          - target:
+              kind: StatefulSet
+              labelSelector: agent-swarm.dev/pool
+            patch: |
+              - op: add
+                path: /spec/template/spec/volumes/-
+                value:
+                  name: git-signing-key
+                  secret:
+                    secretName: agent-swarm-git-signing
+                    defaultMode: 0400
+              - op: add
+                path: /spec/template/spec/containers/0/volumeMounts/-
+                value:
+                  name: git-signing-key
+                  mountPath: /etc/agent-swarm/git-signing
+                  readOnly: true
           # UX work prefers magpie's `group/ux` routing group. `MODEL_OVERRIDE` alone
           # cannot express that: claim-time resolution puts a task's model/profile/
           # modelGroup, then the global `MODEL_TIER_PI_*`, then the tier default, then
