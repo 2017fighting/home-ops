@@ -410,6 +410,15 @@ spec:
           auth_url: https://auth.${cluster_domain}/oidc/auth
           token_url: https://auth.${cluster_domain}/oidc/token
           api_url: https://auth.${cluster_domain}/oidc/me
+          # RP-initiated logout: Grafana's own /logout ends its session, then sends the browser
+          # here to end the VoidAuth SSO session too, instead of leaving one that silently logs
+          # the user straight back in on the next visit. Grafana 13.3.2 sends this URL VERBATIM
+          # with only `?id_token_hint=<the stored id_token>` appended
+          # (pkg/services/authn/clients/oauth.go, `isOIDCLogout` → `withIDTokenHint`); it sends
+          # NO post_logout_redirect_uri, so VoidAuth shows its own logout confirmation and
+          # then lands on its DEFAULT_REDIRECT — there is no "back to Grafana" hop to register,
+          # and nothing to add to the VoidAuth client row for this to work.
+          signout_redirect_url: https://auth.${cluster_domain}/oidc/session/end
           email_attribute_name: email
           login_attribute_path: preferred_username
           name_attribute_path: name
