@@ -22,7 +22,7 @@ spec:
   interval: 10m
   url: oci://ghcr.io/desplega-ai/charts/agent-swarm
   ref:
-    tag: 2.19.6
+    tag: 2.20.0
   layerSelector:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
