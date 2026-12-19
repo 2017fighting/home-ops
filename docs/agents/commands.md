@@ -21,6 +21,21 @@ flux reconcile ks <name> --with-source   # the cutover, now: re-fetch main and a
                                          # (app intervals are 1h — a merge otherwise waits for them)
 ```
 
+**Read state as data, not from `flux get`.** Its column layout follows the terminal width, so an
+`awk -F'\t' '$5'` that indexed READY in one window indexes SUSPENDED in the next — a loop that
+prints `not-ready=0` for four minutes while 53 Kustomizations reconcile (2026-12-19, twice in
+one session). The one-liner that does not move:
+
+```bash
+kubectl -n flux-system get kustomizations -o json | jq -r '.items[] | select(
+  ([.status.conditions[]? | select(.type=="Ready") | .status][0]) != "True"
+) | .metadata.name'                        # every line is a name not Ready; empty = all are
+```
+
+Same shape for the source and the HelmReleases: `kubectl -n flux-system get gitrepository flux-system
+-o jsonpath='{.status.artifact.revision}'`, `kubectl -n <ns> get helmrelease <name> -o jsonpath=
+'{.status.conditions[?(@.type=="Ready")].message}'`.
+
 `flux build kustomization <name>` under Manifests above is the offline half; everything here talks to
 the cluster.
 
@@ -387,6 +402,42 @@ gh api -X POST repos/2017fighting/home-ops/hooks -F name=web -F active=true \
 gh api -X POST repos/2017fighting/home-ops/hooks/<hook-id>/pings
 gh api repos/2017fighting/home-ops/hooks/<hook-id> --jq .last_response   # 200 OK = the cluster received it
 ```
+
+### Repository settings through `gh api`: JSON bodies, and read the field back
+
+**Edit a repository field with `--input -` and a JSON body, never with `-f`.** On `PATCH
+/repos/{owner}/{repo}` the form-encoded `-f new_name=…` answers `200 OK` and changes nothing —
+the response carries the OLD name and no error (2026-12-19: two renames "succeeded" that way
+while the repository kept its name, and a deploy key landed on the one still called `home-ops`).
+The same `-f` IS right on `/hooks`, where `config[url]=…` is a nested field the form parser
+handles. So: repository fields → JSON body; hooks → `-f`/`-F`. And after either, read the field
+back — the 200 is not the evidence, the read is:
+
+```bash
+gh api -X PATCH repos/2017fighting/home-ops --input - <<'EOF'
+{"allow_auto_merge": true}
+EOF
+gh api repos/2017fighting/home-ops --jq .allow_auto_merge          # true, or it did not take
+```
+
+Two settings answer 200 and stay `disabled` on a personal account's free plan regardless:
+`security_and_analysis.secret_scanning_non_provider_patterns` and `…validity_checks` are
+GitHub Advanced Security. `secret_scanning` and `secret_scanning_push_protection` do take.
+
+### Verify `main` is protected
+
+Push an EMPTY commit from `main` itself and expect the refusal; then drop it:
+
+```bash
+git checkout main && git commit --allow-empty -m "test: direct push must be refused"
+git push origin HEAD:main        # ! [remote rejected] … (protected branch hook declined)
+git reset --hard HEAD~1
+```
+
+Run it from `main` and only from `main`. From the head branch of an open PR, `HEAD:main` is a
+fast-forward and GitHub books it as THAT PR's merge — PR #2 landed that way on 2026-12-19, as a
+push meant to be a test. A dry-run (`--dry-run`) proves nothing here: it asks permission, not the
+protection rule, and prints `Everything up-to-date`.
 
 ### VoidAuth: the directory, its contents, and its keys
 

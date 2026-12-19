@@ -71,6 +71,18 @@ cd "$(dirname "$0")/.."
 KUBECONFORM="${KUBECONFORM:-kubeconform}"
 FLUX_OPERATOR="${FLUX_OPERATOR:-flux-operator}"
 
+# 这道闸门只装在那个跑过 `mise install` 的 clone 里：lefthook 的 pre-commit / commit-msg /
+# pre-push 是 `[hooks] postinstall` 装的，一个没跑过它的 clone 提交时不格式化、不扫密、
+# 不验消息——什么都不说。2026-12-19 实测：公开副本的 clone 建于 12-15，`.git/hooks/` 一直
+# 是空的，两个上了 main 的提交只过了 CI 的 validate，pre-commit 一行都没跑；而手跑
+# `validate.sh` 是绿的，因为这份脚本当时不查这件事。CI 不装 hooks（checkout 带来 .git，
+# 但没有 postinstall），所以按 GITHUB_ACTIONS 跳过——那边的闸门是 workflow 本身。
+# 修复只有一句：`mise install`。
+if [ -d .git ] && [ -z "${GITHUB_ACTIONS:-}" ] && [ ! -e .git/hooks/pre-commit ]; then
+    echo "VALIDATE: lefthook hooks are not installed in this clone (mise install)" >&2
+    exit 1
+fi
+
 # 核数要**便携地**取。原写法是 `JOBS="${JOBS:-$(nproc)}"`，而 nproc 来自 coreutils ——
 # macOS 自带的那份里没有（实测 /bin/bash 3.2.57），于是 `set -e` 直接以 127 退出：
 # 在这类机器上**整条闸门是哑的**（pre-push 只会说 "failed to push some refs"，
