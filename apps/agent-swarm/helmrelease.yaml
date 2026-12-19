@@ -336,12 +336,16 @@ spec:
       # Raised, not lowered, and that is the point of a right-size pass: the API's own
       # 28h p99 is 489Mi (max 523Mi), so 512Mi was BELOW p99 × 1.15 = 562Mi. CPU goes
       # the other way (p99 123m → 150m). Both measured 2026-12-09; see poolDefaults.
+      # The 1Gi limit was an OOMKill line: on 2026-12-18 `container_memory_working_set_bytes`
+      # read 423MiB at 20:00Z and 650MiB at 20:14:45Z, crossed 1Gi in under 15s and the
+      # container was OOMKilled at 20:14:56Z during the dreaming nightly (2.20.0). 4Gi is
+      # the same ceiling every pool in this file carries; requests stay as measured.
       resources:
         requests:
           cpu: 150m
           memory: 576Mi
         limits:
-          memory: 1Gi
+          memory: 4Gi
       storage:
         size: 10Gi
         # Block tier (see the root-squash above), and snap7d because the claim is regenerable:
