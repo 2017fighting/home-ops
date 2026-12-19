@@ -29,8 +29,10 @@
 #       pg-1 = 1 (replica), pg-2 = 0 (primary)
 #     container_memory_usage_bytes{namespace,pod,container,node}
 #       the cgroup total, page cache included: pg-2/postgres = 931.2 MiB at 06:15Z, and
-#       1014.7–1019.1 MiB against a 1024 MiB limit for six hours before the kill. It is
-#       a gauge, and it saturates whatever limit it is given — see rule 5.
+#       on pg-1 as primary, against the 1024 MiB limit, ≥ 0.98 of the limit only from
+#       22:58Z to 01:33Z (about 2.5 h), 0.72 at 03:41Z, then re-saturated 04:25–04:58Z
+#       (about 34 min) before the kill. A ratio of it is a condition the workload sits in
+#       for hours and returns to, not an alarm — see rule 5.
 #     container_memory_working_set_bytes{namespace,pod,container,node}
 #       that charge minus inactive file pages, i.e. the part the kernel cannot reclaim:
 #       pg-1/postgres = 688.2 MiB at 04:57Z, while usage read 1006.8 MiB on the same
@@ -82,15 +84,18 @@ spec:
         # `changes(kube_pod_container_status_last_terminated_timestamp[15m]) > 0` is NOT
         # wrong, which is the opposite of what this note used to say. Reproduced on
         # 2026-12-19: the timestamp series for pg-1/postgres does not exist before the
-        # kill, appears at 05:00Z with the value 1797656336 (2026-12-19T04:58:56Z), and
-        # that expression evaluated at 1797656570 (05:02:50Z) returns {pod="pg-1",
-        # container="postgres"} = 1 — with exactly ONE sample in the lookbehind window.
-        # The reason is VictoriaMetrics' own rule: a series APPEARING inside the window
-        # counts as a change (Prometheus cannot compare against a sample it never saw and
-        # returns 0 there). It decays by itself: 1 at 05:05Z, empty from 05:15Z once the
-        # first sample leaves the 15m window, and with a [2h] window it still returns
-        # pg-1 at 06:20Z, i.e. a window longer than the incident keeps firing after it is
-        # over.
+        # kill. KSM, scraped every 30s, writes its first sample at 04:59:09Z with the
+        # value 1797656336 (2026-12-19T04:58:56Z) and the same value every 30s after
+        # that, and the expression evaluated at 1797656570 (05:02:50Z) returns
+        # {pod="pg-1", container="postgres"} = 1 even though the 15m window then holds
+        # EIGHT samples, all identical (count_over_time = 8). The reason is
+        # VictoriaMetrics' own rule: a series APPEARING inside the window counts as a
+        # change (Prometheus cannot compare against a sample it never saw and returns 0
+        # there), and the appearance alone is enough: evaluated at 04:59:10Z, with only
+        # the 04:59:09Z sample inside the window, it already returns 1. It decays by
+        # itself: 1 at 05:05Z, empty from 05:15Z once the first sample leaves the 15m
+        # window, and with a [2h] window it still returns pg-1 at 06:20Z, i.e. a window
+        # longer than the incident keeps firing after it is over.
         #
         # What is used instead is the same condition on a counter, and for that reason
         # rather than a false one: restarts_total exists for the container's whole life,
@@ -208,14 +213,18 @@ spec:
         # ── 5. Real memory demand, not page cache, against the cgroup limit ──────
         #
         # WHY THE BASE IS WORKING SET AND NOT the cgroup total. On this workload the
-        # total saturates whatever limit it is given and stays there, so a ratio of it
-        # is not a demand signal. Measured on pg-1 as primary, six consecutive scrapes
-        # from 2026-12-18T22:58:56Z to 2026-12-19T01:28:56Z: `container_memory_usage_bytes`
+        # total fills whatever limit it is given with page cache and sits there for hours,
+        # so a ratio of it is not a demand signal. Measured on pg-1 as primary: six
+        # scrapes 30 minutes apart (every 30th scrape, not consecutive ones) from
+        # 2026-12-18T22:58:56Z to 2026-12-19T01:28:56Z, `container_memory_usage_bytes`
         # read 1014.7 / 1019.0 / 1018.7 / 1017.5 / 1018.8 / 1019.1 MiB against a 1024 MiB
-        # limit — 99.1% to 99.5% for six hours — and it was still 1006.8 MiB at 04:57Z,
-        # 100 seconds before the OOM. A rule on `usage / limit > 0.9` was therefore a
-        # standing condition for that whole night, not an alarm: it fires permanently
-        # once cache backfills, which is worse than no rule at all.
+        # limit — 99.1% to 99.5%, and usage/limit stayed ≥ 0.98 until 01:33Z, about 2.5 h.
+        # It then gave its cache back — 0.72 at 03:41Z, below 0.9 for 123 of the 361
+        # minutes before the kill — and re-saturated from 04:25Z to 04:58Z, about 34
+        # minutes: 1006.8 MiB at 04:57Z, 100 seconds before the OOM. A rule on
+        # `usage / limit > 0.9` was therefore true for 2.5 h straight and again for the
+        # last half hour: a condition this workload returns to every time the cache
+        # backfills, not an alarm.
         #
         # WHAT THE RATIO MEASURES. `container_memory_working_set_bytes` is the same charge
         # minus inactive file pages — the part the kernel cannot reclaim, i.e. what the

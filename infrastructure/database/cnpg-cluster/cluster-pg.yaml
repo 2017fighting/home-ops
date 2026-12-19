@@ -73,11 +73,22 @@ spec:
   # simply stopped, and the step that ends the rollout is a switchover onto an instance
   # that already runs the new spec.
   #
-  # WHAT IT COSTS. Every change to this spec (image, resources, parameters) now needs that
-  # one manual command, and until it runs the cluster sits on the old primary with
-  # updated replicas — a paused rollout, not an outage, but not finished either. It buys
-  # NOTHING against eviction, a cgroup OOM or node loss: those are unplanned failovers
-  # and the operator does not consult this field for them.
+  # WHAT IT COSTS. More than an edit to this spec stops here. The same page lists every
+  # trigger of a rolling update: `imageName`, the `.spec.postgresql.extensions` image
+  # list, an image-catalog release for the Cluster's major version (none is declared in
+  # this repo), a PostgreSQL parameter change that needs a restart to apply,
+  # `.spec.resources`, and an operator update that re-rolls every pod's instance manager
+  # — unless in-place updates are enabled, which they are not here:
+  # `ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES` is unset in the operator's HelmRelease and
+  # defaults to false. So every cloudnative-pg bump Renovate opens pauses here too — the
+  # operator chart, this digest-pinned image, the vchord extension image — and until one
+  # of the two commands above runs, the cluster sits on the old primary with updated
+  # replicas: a paused rollout, not an outage, but not finished either. The two commands
+  # are not interchangeable: "image upgrades can not be applied with an in-place restart",
+  # so after an image change only the switchover (`kubectl cnpg promote pg <replica>`)
+  # completes it, never `kubectl cnpg restart pg <primary>`. It buys NOTHING against
+  # eviction, a cgroup OOM or node loss: those are unplanned failovers and the operator
+  # does not consult this field for them.
   #
   # The automatic form of the same intent is the pair `unsupervised` +
   # `primaryUpdateMethod: switchover` ("a switchover operation is automatically
