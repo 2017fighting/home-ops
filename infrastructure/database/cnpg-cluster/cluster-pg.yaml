@@ -61,17 +61,48 @@ spec:
   # fsGroup, and adding a variable to a cutover that must not go wrong is not a cleanup.
   # The wart is harmless — `fsGroupPolicy: File` re-applies whatever is declared.
   postgresGID: 999
-  # Memory budget (#310): request = limit, so a cgroup OOM is the only thing that can
-  # take the database down; CPU is request-only (CFS quota throttling a DB is worse than
-  # a noisy neighbour). The peak that bounds this is 804 MiB during two slow online
-  # backups; ADR-0006 and #377 carry the measurements, and the parameter notes below say
-  # which of them are load-bearing.
+  # Memory budget: request 1Gi, limit 2Gi (#310, #377; changed 2026-12-19). CPU stays
+  # request-only (CFS quota throttling a DB is worse than a noisy neighbour).
+  #
+  # WHY LIMIT > REQUEST NOW, WHEN THIS BLOCK USED TO SAY `request = limit`. The old note
+  # read "request = limit, so a cgroup OOM is the only thing that can take the database
+  # down". The first half was true, and it is what made the second half a certainty: at
+  # 1Gi a cgroup OOM was not a remote failure mode, it was the scheduled outcome. It
+  # arrived at 2026-12-19T04:58:56Z — pg-1 OOMKilled, CNPG failed over to pg-2, and
+  # agent-swarm-api lost its first start at 04:59:10Z ("Postgres start failed: Failed to
+  # connect", exit 1) before succeeding at 04:59:37Z on its retry.
+  #
+  # WHY 1Gi WAS THE WRONG NUMBER, NOT MERELY A TIGHT ONE. 804 MiB — the figure #310/#377
+  # sized this from — is a WORKING SET, measured across two slow online backups. A cgroup
+  # limit is not compared against working set; it is compared against the cgroup's total
+  # charge, page cache included. Measured at the kill: pg-1's working set peaked at 717
+  # MiB in the 90 minutes before it died, while its `container_memory_usage_bytes`
+  # reached 1009 MiB at 04:57 — the ~290 MiB between the two is cache, and cache is what
+  # crossed 1073741824. The promoted pg-2 was already at the same wall when this changed:
+  # 12h mean 982 MiB, peak 1023 MiB, 931 MiB at 06:15Z. At 1Gi the second OOM was a
+  # matter of hours away, and a second OOM is a second failover.
+  #
+  # WHAT THE GAP COSTS. With request == limit the container can never run above its
+  # request, so kubelet's memory-pressure eviction ranking — which sorts by use above
+  # request — puts it last and it is OOM-proof by construction. With limit 2Gi and
+  # request 1Gi it can run 1Gi above request, so it becomes evictable under node memory
+  # pressure. (QoS class does not move: the pod is already Burstable because `limits.cpu`
+  # is deliberately unset, so this changes its eviction rank, not its class.) Node
+  # headroom makes that acceptable today — allocatable is 13280 MiB per node and memory
+  # requests were 7929/8792/9329 MiB on home-cp-0/1/2 at the time, with pg-2 on cp-0 and
+  # pg-1 on cp-1. Raising the REQUEST to 2Gi also fits (worst case 10353 MiB on
+  # home-cp-2, 78%, 2928 MiB left) and is the cleaner end state; it is left out here
+  # because it changes scheduling, and this change only has to stop the kill.
+  #
+  # 2Gi is not a re-measurement. It is the measured working set plus the cache that
+  # actually accumulated, doubled. Re-measure the working set under the new limit before
+  # treating the next number as evidence.
   resources:
     requests:
       cpu: 100m
       memory: 1Gi
     limits:
-      memory: 1Gi
+      memory: 2Gi
   postgresql:
     # Dedicated list field: cnpg 1.30 rejects `shared_preload_libraries` inside
     # `.parameters` ("Can't set fixed configuration parameter"). vchord rides the

@@ -13,6 +13,7 @@ resources:
   - vmrule-pod-stuck.yaml
   - vmrule-cnpg-backup.yaml
   - vmrule-cnpg-reaper.yaml
+  - vmrule-pg-health.yaml
   - vmrule-router-log-freshness.yaml
   - vmrule-cloudflared-tunnel.yaml
   - vmrule-spegel.yaml
