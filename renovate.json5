@@ -20,39 +20,29 @@
   // 不设 schedule：hosted app 按自己的节奏醒着就跑（实测每日一跑量级），无
   // workflow cron 的双时钟对齐问题；想改节奏再加 schedule 字段即可。
 
-  // ===== automerge 只能由 Renovate 自己合，不能走 GitHub 原生自动合并 =====
+  // ===== automerge：公开仓用 GitHub 原生自动合并 =====
   //
-  // 本仓库是「私有 + 免费套餐」：GitHub 的 "Allow auto-merge" 开关打不开
-  // （PATCH repos allow_auto_merge=true 是空操作，读回来仍是 false），rulesets /
-  // branch protection 的 API 也直接 403 "Upgrade to GitHub Pro or make this
-  // repository public"。平台路径在那边就断在 setPrAutoMerge 的第一行
-  // （"GitHub-native automerge: not enabled in repo settings"）。所以显式设 false，
-  // 让 Renovate 自己调 mergePullRequest：行为确定，不依赖一个我们打不开的仓库开关。
+  // 2026-12-19 之前本仓是「私有 + 免费套餐」，GitHub 的 "Allow auto-merge" 打不开
+  // （PATCH 读回仍是 false，rulesets / branch protection 直接 403 "Upgrade to GitHub
+  // Pro or make this repository public"），所以 platformAutomerge 显式设 false，让 Renovate
+  // 自己调 mergePullRequest。代价是「等」：合并只能发生在 Renovate 自己的 run 里，
+  // check 变绿不触发任何东西（2026-12-08 实测 automerge PR 中位停留 3–5 小时、最长
+  // 27 小时）。那天诊断出的两条结构性原因——hosted app 的运行间隔、`automergeType:
+  // "pr"` 只合 up-to-date 分支——在平台路径下都消失：GitHub 在 required check 变绿的
+  // 那一刻合，不等下一次 run。
   //
-  // 合入形状仍是 squash：仓库 squashMergeAllowed=true，Renovate 读到的
-  // config.mergeMethod 就是 'squash'，与 main 上既有的 "(#144)" 形态一致。
-  // 门禁默认不变：ignoreTests 默认 false，Renovate 只在分支上 validate 这个 check
-  // 跑绿之后才合（它看的是 check 本身，不是 GitHub 的 required checks——后者在这个
-  // 套餐下同样配不了）。
+  // 现在仓库是公开的（ADR-0093），免费套餐对公开仓开放原生 auto-merge，
+  // `allow_auto_merge` 已开、`main` 有 required check `validate`。所以
+  // platformAutomerge 改回 true：Renovate 开 PR 时调 setPrAutoMerge，由平台在 check
+  // 绿后合。下面两条保持原样，不受影响：
+  //   - `ignoreTests` 只在 magpie 那条为 true（digest 对 validate 没有判断力，见那一段）；
+  //     其余 automerge 规则仍要 validate 真的跑绿。
+  //   - `rebaseWhen` 不设 `"never"`：Renovate 只合 up-to-date 的分支，never 会让 behind 的 PR
+  //     永远合不动。
   //
-  // 这个选择的代价是「等」：合并只能发生在 Renovate 自己的 run 里，check 变绿不会
-  // 触发任何东西。2026-12-08 实测：automerge PR 的中位停留 3–5 小时、最长 27 小时
-  // （#566 magpie），而 validate 本身只跑 40–60 秒。两条结构性原因，都不在配置的
-  // 表达能力之内：
-  //   1. hosted app 的运行间隔 —— 那天 #566 从 02:20 绿到 09:52 之间 main 没动过、
-  //      分支也没被 rebase，说明这 7.5 小时里 Renovate 一次没跑，PR 就那样绿着挂着；
-  //   2. `automergeType: "pr"` 只合 up-to-date 的分支，每合一条其余分支立刻 behind →
-  //      rebase 重推 → validate 重跑 → 又要等下一次 run。12-08 03:50 main 转绿后的
-  //      阶梯（04:26 一条、05:02 一条、05:26 三条）就是它。
-  //
-  // 所以下面两处收口（2026-12-08）：magpie 那条加 ignoreTests（validate 对 digest
-  // 没有判断力），mise 与 python 并成一个 groupName（减少排队级数）。`rebaseWhen:
-  // "never"` 看起来是第三条捷径，实际不成立：Renovate 只合 up-to-date 的分支，
-  // never 会让 behind 的 PR 永远合不动，官方文档也明确不推荐。
-  //
-  // 2026-12-11（#666）：python 退出该组并被禁用 —— 它的 patch 会跑在 uv 内嵌清单
+  // 2026-12-11（#666）：python 退出 toolchain 组并被禁用 —— 它的 patch 会跑在 uv 内嵌清单
   // 前面，一个成员的红灯就能卡住整组；详写见 packageRules 末尾那条。
-  platformAutomerge: false,
+  platformAutomerge: true,
 
   // 语义化提交：启用后下面 packageRules 的 semanticCommitType/Scope 才生效，
   // PR 标题形如 feat(container): image cilium (v1.18.6 ➔ v1.19.1)。
@@ -399,7 +389,7 @@
       // zer0ver：0.x 的 minor 随时可能破坏（semver 不保证），从稳定版周 PR 里
       // 分流成独立的"高风险"PR。放在上一条之后，靠规则顺序覆盖 groupName。
       // 不抄 presets 的 `!` 前缀 / major- 分支前缀——那是给 automerge + major
-      // 分组用的，本仓库不 automerge。
+      // 分组用的，major 在本仓库从不 automerge。
       description: "0.x minor/patch 单独分组（zer0ver）",
       matchUpdateTypes: ["minor", "patch"],
       // \\.? 兼容 lanraragi 的 v.0.9.x 形态：首跳到 v.0.9.81 后，无此通配它的
@@ -619,10 +609,16 @@
       //
       // `ignoreTests: true`（2026-12-08）：四条 automerge 里只有这一条「validate 绿了
       // 也没有信息量」—— 40 位摘要改的是镜像身份，而 validate 只渲染清单、从不拉镜像，
-      // 它对 digest 的好坏没有判断力。等那个 check 的代价却是实测的：中位 3–5 小时、
-      // 最长 27 小时（#566），因为合并只能发生在 Renovate 自己的 run 里（上面
-      // platformAutomerge 那段）。ignoreTests 让它在开 PR 的那次 run 里就合掉，PR 只
-      // 存在几秒。清单渲染坏了照样有人管：validate.yml 的 push 触发会在 main 上重跑。
+      // 它对 digest 的好坏没有判断力。加它的那天合并还只能发生在 Renovate 自己的 run
+      // 里，等那个 check 的代价是实测的：中位 3–5 小时、最长 27 小时（#566）。
+      //
+      // 2026-12-19 起平台自合（platformAutomerge: true，上面那段），这条的行为跟着变：
+      // GitHub 的 auto-merge 只看 branch protection 的 required checks，Renovate 的
+      // ignoreTests 管不到它，所以 magpie 的 PR 现在也等 validate 绿（~1 分钟，与
+      // 其余 automerge PR 一样）——不再是「开 PR 的那次 run 里就合掉」，但也不再是
+      // 几小时。保留 ignoreTests: true：它对 Renovate 自己的 check 逻辑仍是正确声明
+      // （这条不该因 validate 而卡），且一旦 platformAutomerge 被改回 false，它就是
+      // 当年那个优化的全部。清单渲染坏了照样有人管：validate.yml 的 push 触发会在 main 上重跑。
       //
       // 升级本身的形状是安全的：ADR-0046 把 magpie 的升级做成同一 RWX claim 上的
       // 滚动交接（maxSurge 1 / maxUnavailable 0、MAGPIE_DRAIN 300s），状态在

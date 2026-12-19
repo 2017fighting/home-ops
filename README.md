@@ -4,22 +4,21 @@
 
 Flux GitOps repository for a three-node Talos Linux homelab on Proxmox VE: Cilium as the CNI, Envoy Gateway at the edge behind a Cloudflare Tunnel, and self-hosted apps declared as HelmReleases (registered in `clusters/home/app-registry.yaml`). There is no application code — every object the cluster runs is declared here as YAML and reconciled by Flux, with secrets SOPS-encrypted and the VMs provisioned by Terraform.
 
-## About this copy
+## About this repository
 
-This is the **public copy** of a repository that stays private. It was rebuilt from the private
-archive with two things removed from every commit — files and messages alike: the cluster's domain
-(it is one SOPS value, `${cluster_domain}`, in
-`clusters/home/flux-system/cluster-settings.sops.yaml` — see
-[ADR-0082](docs/adr/0082-the-cluster-domain-is-one-encrypted-value.md)) and a handful of
-credentials that an early planning document had quoted verbatim.
+This is the only source of truth for the cluster: Flux reads it, and a merge to `main` is a cutover.
+It became public on 2026-12-19 as a **rebuild** of the private repository it replaced — every
+commit's files *and messages* were filtered, with two things removed: the cluster's domain (it is
+one SOPS value, `${cluster_domain}`, in `clusters/home/flux-system/cluster-settings.sops.yaml` —
+see [ADR-0082](docs/adr/0082-the-cluster-domain-is-one-encrypted-value.md)) and a handful of
+credentials that an early planning document had quoted verbatim. The private repository is archived
+as `2017fighting/home-ops-archive` and is no longer read by anything ([ADR-0093](docs/adr/0093-this-repository-is-the-only-source-of-truth.md)).
 
-Two consequences worth knowing before you read the record:
-
-- **The commit hashes cited in `docs/adr/` and in commit messages do not resolve here.** They name
-  commits in the private archive this history was rebuilt from. The *decisions* are unchanged; only
-  the identity of the commits is.
-- **Nothing here is applied anywhere.** The cluster reads the private archive. This copy exists to
-  be read, forked and argued with.
+One consequence worth knowing before you read the record: **the commit hashes and `#PR` numbers
+cited in `docs/adr/` and in commit messages written before 2026-12-19 belong to the private
+lineage.** The filtering rewrote every hash, so a hash from that era does not resolve here, and a
+PR number names a pull request in the archive. The *decisions* are unchanged; only the identity of
+the commits is.
 
 ## Requirements
 
