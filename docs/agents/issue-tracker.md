@@ -10,6 +10,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
+- **Paths in an issue name the operator machine, not yours.** This repo's docs and issues write `/root/…` as the home directory; a different machine (user, hostname) resolves it to something unreadable or wrong. Translate to `~` before running, and when a path cannot be read, treat the issue as written for another machine and ask — do not `sudo`, do not guess.
 
 Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone.
 
