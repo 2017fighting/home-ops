@@ -4,22 +4,22 @@
 
 Flux GitOps repository for a three-node Talos Linux homelab on Proxmox VE: Cilium as the CNI, Envoy Gateway at the edge behind a Cloudflare Tunnel, and self-hosted apps declared as HelmReleases (registered in `clusters/home/app-registry.yaml`). There is no application code — every object the cluster runs is declared here as YAML and reconciled by Flux, with secrets SOPS-encrypted and the VMs provisioned by Terraform.
 
-## The public copy
+## About this copy
 
-A scrubbed copy of this repository is published at
-[`2017fighting/home-ops-public`](https://github.com/2017fighting/home-ops-public). It is rebuilt,
-not mirrored: every commit's files **and message** pass through `git filter-repo
---replace-text/--replace-message` with the cluster's domain (now one SOPS value, ADR-0082) and the
-credentials an early planning document had quoted, and the copy carries only `main` — a fresh
-repository has no `refs/pull/*`, which a rewritten history in place would keep alive for every one
-of this one's 500+ pull requests.
+This is the **public copy** of a repository that stays private. It was rebuilt from the private
+archive with two things removed from every commit — files and messages alike: the cluster's domain
+(it is one SOPS value, `${cluster_domain}`, in
+`clusters/home/flux-system/cluster-settings.sops.yaml` — see
+[ADR-0082](docs/adr/0082-the-cluster-domain-is-one-encrypted-value.md)) and a handful of
+credentials that an early planning document had quoted verbatim.
 
-That is why its commit hashes differ from these: the ADR citations in this archive are the ones
-that resolve. **Nothing is applied from the copy**; Flux reads this repository.
+Two consequences worth knowing before you read the record:
 
-The procedure — the rule file, the two `filter-repo` flags, `scripts/public-copy.py --verify` and
-what to do if a contaminated push ever goes out — is
-[`docs/agents/commands.md` › The public copy](docs/agents/commands.md#the-public-copy-scrub-verify-publish).
+- **The commit hashes cited in `docs/adr/` and in commit messages do not resolve here.** They name
+  commits in the private archive this history was rebuilt from. The *decisions* are unchanged; only
+  the identity of the commits is.
+- **Nothing here is applied anywhere.** The cluster reads the private archive. This copy exists to
+  be read, forked and argued with.
 
 ## Requirements
 
