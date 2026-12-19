@@ -59,9 +59,12 @@ send hooks. It was recreated on the new `home-ops` with the same token and the s
 
 **4. Scrub references are lineage references.** A commit hash or `#PR` number written before
 this date names the private lineage. The filtering rewrote every hash, so it does not resolve
-here; a PR number names a pull request in `home-ops-archive`. The ADRs keep those citations —
-they are accurate for what they describe, and rewriting 90 files to drop them would erase
-the record, not fix it. The README says this once, and this ADR is where a reader lands.
+here; a PR number names a pull request in `home-ops-archive` — with one trap: this repository
+numbers its own issues and pull requests from 1 again, so `#2` and `#3` now exist on both sides.
+A bare number is ambiguous for small N; new prose says `archive#N` or links the archive. The ADRs
+keep their citations as written — they are accurate for what they describe, and rewriting 90
+files to drop them would erase the record, not fix it. The README says this once, `CONTEXT.md`
+(**Lineage**) carries the rule, and this ADR is where a reader lands.
 
 **5. `scripts/public-copy.py` and its procedure are deleted.** The rebuild has no further
 refresh to do, and the rule file it emitted was the plaintext of what the public history must
