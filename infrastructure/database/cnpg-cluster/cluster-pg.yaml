@@ -54,7 +54,7 @@ spec:
     podAntiAffinityType: required
   # Digest-pinned, same image as `pg-cluster`: a tag is not an identity (ADR-0006's
   # amendment records the bookworm/noble and pg_upgrade invariants this keeps).
-  imageName: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:3ae1bbf4c8773c831772b1bb0417d85b2fdb47d8cd7776fbc14db664b14341f7"
+  imageName: "ghcr.io/cloudnative-pg/postgresql:19-standard-bookworm@sha256:c98daa9274fa5da9b4f5d42a424736cd5465838f5bda218f86f3e41a8a90ce3f"
   # 999 is inherited from the retired self-build image and is IMMUTABLE on a live
   # Cluster. This migration is the one chance to reset it to the upstream default (26)
   # and it deliberately does not take it: the copy writes PGDATA through a new
