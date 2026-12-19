@@ -355,18 +355,38 @@ flux -n flux-system reconcile receiver github-receiver        # no --force; it d
 kubectl -n flux-system get receiver github-receiver -o jsonpath='{.status.webhookPath}'
 
 # 3. GitHub's side — needs admin:repo_hook. The URL and the secret change together.
-gh api -X PATCH repos/2017fighting/home-ops/hooks/652318260 \
+gh api -X PATCH repos/2017fighting/home-ops/hooks/727027310 \
   -f "config[url]=https://flux-webhook.example.com<path from step 2>" \
   -f "config[secret]=$(sops -d infrastructure/flux-webhook/webhook-secret.sops.yaml \
         | uv run --quiet python -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["token"])')"
-gh api -X POST repos/2017fighting/home-ops/hooks/652318260/pings    # 204 = GitHub accepted it
-gh api repos/2017fighting/home-ops/hooks/652318260 --jq .last_response  # 200 OK = the cluster did
+gh api -X POST repos/2017fighting/home-ops/hooks/727027310/pings    # 204 = GitHub accepted it
+gh api repos/2017fighting/home-ops/hooks/727027310 --jq .last_response  # 200 OK = the cluster did
 ```
+
+The hook id is the one recreated on 2026-12-19 when the repository took its name (ADR-0093 D3) —
+the webhook is the one thing a rename does not carry, so it is `POST repos/…/hooks`, not a PATCH,
+the first time. Find the current id with `gh api repos/2017fighting/home-ops/hooks --jq '.[].id'`.
 
 Both checks are needed: the ping's `204` only says GitHub queued the delivery, and it is
 `last_response` that carries what the cluster answered. A `401` there means the two sides disagree
 — check the URL *and* the secret, they are one token and go stale together. Pushes during the
 window are not lost: the GitRepository polls every 5 minutes, the webhook only makes it immediate.
+
+To recreate the hook from scratch (a new repository, or a rename — an archived repository cannot
+send hooks, so the hook stays behind with the old name):
+
+```bash
+ZONE=$(uv run --quiet scripts/clusterdomain.py --value)
+PATH=$(kubectl -n flux-system get receiver github-receiver -o jsonpath='{.status.webhookPath}')
+TOKEN=$(sops -d infrastructure/flux-webhook/webhook-secret.sops.yaml \
+  | uv run --quiet python -c 'import sys,yaml;print(yaml.safe_load(sys.stdin)["stringData"]["token"])')
+gh api -X POST repos/2017fighting/home-ops/hooks -F name=web -F active=true \
+  -F 'events[]=ping' -F 'events[]=push' -F 'config[content_type]=json' \
+  -f "config[url]=https://flux-webhook.${ZONE}${PATH}" \
+  -f "config[secret]=${TOKEN}" -F 'config[insecure_ssl]=0'
+gh api -X POST repos/2017fighting/home-ops/hooks/<hook-id>/pings
+gh api repos/2017fighting/home-ops/hooks/<hook-id> --jq .last_response   # 200 OK = the cluster received it
+```
 
 ### VoidAuth: the directory, its contents, and its keys
 
