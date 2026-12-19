@@ -52,6 +52,51 @@ spec:
   instances: 2
   affinity:
     podAntiAffinityType: required
+  # `supervised`, because the CRD default is not. The field was ABSENT here and the
+  # default is `unsupervised` (cnpg 1.31: `kubectl explain
+  # cluster.spec.primaryUpdateStrategy` — "unsupervised - default"; read live on
+  # 2026-12-19: `.spec.primaryUpdateStrategy` = `unsupervised`), which is what made the
+  # 1Gi → 2Gi rollout an in-place primary restart. Measured on that rollout: pg-2 stopped
+  # reporting `cnpg_collector_up = 1` after the 06:25Z scrape (0 at 06:26, 06:27, 06:28),
+  # `count(cnpg_pg_replication_in_recovery{namespace="database"} == 0)` had no sample at
+  # all from 06:26Z to 06:29Z — pg-1 was in recovery and pg-2 was gone, so nothing was
+  # writable — and the replacement container started at 06:28:52Z. Three minutes, no
+  # primary, and no failover, because `unsupervised` + `primaryUpdateMethod: restart`
+  # (both defaults) means exactly that.
+  #
+  # WHAT `supervised` CHANGES, in the operator's own words (docs/1.31/rolling_update,
+  # "Manual updates (supervised)"): "the rolling update process is suspended immediately
+  # after all replicas have been upgraded", and that last step completes only with a
+  # manual switchover (`kubectl cnpg promote pg <replica>`) or an explicit restart
+  # (`kubectl cnpg restart pg <primary>`). So a spec change now updates the replicas and
+  # then WAITS in front of the primary instead of deleting it: the primary is never
+  # simply stopped, and the step that ends the rollout is a switchover onto an instance
+  # that already runs the new spec.
+  #
+  # WHAT IT COSTS. More than an edit to this spec stops here. The same page lists every
+  # trigger of a rolling update: `imageName`, the `.spec.postgresql.extensions` image
+  # list, an image-catalog release for the Cluster's major version (none is declared in
+  # this repo), a PostgreSQL parameter change that needs a restart to apply,
+  # `.spec.resources`, and an operator update that re-rolls every pod's instance manager
+  # — unless in-place updates are enabled, which they are not here:
+  # `ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES` is unset in the operator's HelmRelease and
+  # defaults to false. So every cloudnative-pg bump Renovate opens pauses here too — the
+  # operator chart, this digest-pinned image, the vchord extension image — and until one
+  # of the two commands above runs, the cluster sits on the old primary with updated
+  # replicas: a paused rollout, not an outage, but not finished either. The two commands
+  # are not interchangeable: "image upgrades can not be applied with an in-place restart",
+  # so after an image change only the switchover (`kubectl cnpg promote pg <replica>`)
+  # completes it, never `kubectl cnpg restart pg <primary>`. It buys NOTHING against
+  # eviction, a cgroup OOM or node loss: those are unplanned failovers and the operator
+  # does not consult this field for them.
+  #
+  # The automatic form of the same intent is the pair `unsupervised` +
+  # `primaryUpdateMethod: switchover` ("a switchover operation is automatically
+  # performed, setting the most aligned replica as the new target primary, and shutting
+  # down the former primary pod"). It is not used here: this Cluster holds every app's
+  # database, and the one step that stops the primary should be a decision, not a side
+  # effect of editing a manifest.
+  primaryUpdateStrategy: supervised
   # Digest-pinned, same image as `pg-cluster`: a tag is not an identity (ADR-0006's
   # amendment records the bookworm/noble and pg_upgrade invariants this keeps).
   imageName: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:3ae1bbf4c8773c831772b1bb0417d85b2fdb47d8cd7776fbc14db664b14341f7"

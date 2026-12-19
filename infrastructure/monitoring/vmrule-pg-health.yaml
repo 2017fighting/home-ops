@@ -12,8 +12,9 @@
 #
 # SERIES SHAPE IS LEARNED FROM THE CLUSTER, NOT FROM DOCS (the rule after
 # vmrule-volumeattachment.yaml / vmrule-pod-stuck.yaml). Every series below was queried
-# live in VMSingle on 2026-12-19T06:15Z, and the four that were wanted and did not work
-# are recorded here rather than quietly dropped:
+# live in VMSingle on 2026-12-19T06:15Z, and the memory family again at 08:55Z once the
+# 2Gi limit was in effect; the four that were wanted and did not work are recorded here
+# rather than quietly dropped:
 #
 #   USED, with the labels each actually carries:
 #     kube_pod_container_status_restarts_total{namespace,pod,container}   gauge, monotonic
@@ -27,14 +28,27 @@
 #     cnpg_pg_replication_in_recovery{namespace,pod,container}   NO `cluster` label
 #       pg-1 = 1 (replica), pg-2 = 0 (primary)
 #     container_memory_usage_bytes{namespace,pod,container,node}
-#       pg-2/postgres = 931.2 MiB at 06:15Z
+#       the cgroup total, page cache included: pg-2/postgres = 931.2 MiB at 06:15Z, and
+#       on pg-1 as primary, against the 1024 MiB limit, ≥ 0.98 of the limit only from
+#       22:58Z to 01:33Z (about 2.5 h), 0.72 at 03:41Z, then re-saturated 04:25–04:58Z
+#       (about 34 min) before the kill. A ratio of it is a condition the workload sits in
+#       for hours and returns to, not an alarm — see rule 5.
+#     container_memory_working_set_bytes{namespace,pod,container,node}
+#       that charge minus inactive file pages, i.e. the part the kernel cannot reclaim:
+#       pg-1/postgres = 688.2 MiB at 04:57Z, while usage read 1006.8 MiB on the same
+#       scrape. This is the base rule 5 uses.
 #     kube_pod_container_resource_limits{namespace,pod,container,resource}
-#       pg-2/postgres resource="memory" = 1073741824, unit="byte"
+#       pg-2/postgres resource="memory" = 1073741824 (1Gi, until 2026-12-19T06:25Z), then
+#       2147483648 (2Gi); unit="byte"
 #
 #   WANTED AND REJECTED (this is the part that saves the next author a day):
-#     kube_pod_labels{label_cnpg_io_instanceRole=...} — returns ZERO series. The
-#       `cnpg.io/instanceRole` label exists on the pod, not in kube_pod_labels'
-#       allow-list, so no role label is available from KSM at all.
+#     kube_pod_labels{label_cnpg_io_instanceRole=...} — the FAMILY is empty here, not
+#       merely missing that label: `count(kube_pod_labels)` returns no series at all,
+#       cluster-wide, and KSM's own /metrics serves zero `kube_pod_labels` lines while it
+#       serves 42 `kube_volumeattachment_labels` series (kube-state-metrics v2.20.0,
+#       `--resources` includes `pods`, and no `--metric-labels-allowlist` is set). No pod
+#       label of any kind reaches these rules, so `cnpg.io/instanceRole` is unavailable
+#       from KSM and a rule on it is a silent no-op rather than a subset of one.
 #     cnpg_collector_replica_mode — exists, but reads 0 on BOTH instances (pg-1 = 0 on a
 #       replica). It cannot tell primary from replica and any rule built on it is a
 #       silent no-op.
@@ -67,20 +81,37 @@ spec:
         # permanent page, and it is worse than nothing because it trains the reader to
         # ignore OOM.
         #
-        # `changes(kube_pod_container_status_last_terminated_timestamp[15m]) > 0` is
-        # tempting and also wrong: on a container that has never terminated before, the
-        # timestamp series APPEARS at the OOM with a single sample in the window, and
-        # changes() over one sample is 0 — the first OOM of any container would be the
-        # one that stays silent.
+        # `changes(kube_pod_container_status_last_terminated_timestamp[15m]) > 0` is NOT
+        # wrong, which is the opposite of what this note used to say. Reproduced on
+        # 2026-12-19: the timestamp series for pg-1/postgres does not exist before the
+        # kill. KSM, scraped every 30s, writes its first sample at 04:59:09Z with the
+        # value 1797656336 (2026-12-19T04:58:56Z) and the same value every 30s after
+        # that, and the expression evaluated at 1797656570 (05:02:50Z) returns
+        # {pod="pg-1", container="postgres"} = 1 even though the 15m window then holds
+        # EIGHT samples, all identical (count_over_time = 8). The reason is
+        # VictoriaMetrics' own rule: a series APPEARING inside the window counts as a
+        # change (Prometheus cannot compare against a sample it never saw and returns 0
+        # there), and the appearance alone is enough: evaluated at 04:59:10Z, with only
+        # the 04:59:09Z sample inside the window, it already returns 1. It decays by
+        # itself: 1 at 05:05Z, empty from 05:15Z once the first sample leaves the 15m
+        # window, and with a [2h] window it still returns pg-1 at 06:20Z, i.e. a window
+        # longer than the incident keeps firing after it is over.
         #
-        # What is used instead joins a counter that always exists to the reason, so the
-        # fire condition is "restarted within the window AND the last reason is
-        # OOMKilled". Verified against the incident itself: with a 2h window this
-        # expression returns exactly {namespace="database", pod="pg-1",
-        # container="postgres"} at 06:20Z, and the same expression with reason="Error"
-        # (the operator pod's own last reason) returns nothing — so the join really is
-        # selecting the OOM and not just any restart. With the 15m window below it is
-        # correctly silent now.
+        # What is used instead is the same condition on a counter, and for that reason
+        # rather than a false one: restarts_total exists for the container's whole life,
+        # so the alert does not rest on the appearance rule above (an evaluator without
+        # it, or a first sample that lands before the window, is silent), and `increase()`
+        # over it states "restarted within the window" directly. Both forms read 1 for
+        # pg-1 at 05:02:50Z: increase(restarts_total[15m]) = 1, changes(timestamp[15m]) =
+        # 1.
+        #
+        # The counter is joined to the reason, so the fire condition is "restarted within
+        # the window AND the last reason is OOMKilled". Verified against the incident
+        # itself: with a 2h window this expression returns exactly {namespace="database",
+        # pod="pg-1", container="postgres"} at 06:20Z, and the same expression with
+        # reason="Error" (the operator pod's own last reason) returns nothing — so the
+        # join really is selecting the OOM and not just any restart. With the 15m window
+        # below it is correctly silent now.
         #
         # Known blind spots, stated so they are not mistaken for coverage: a container
         # killed and restarted twice inside the window still reports only its LAST
@@ -98,7 +129,7 @@ spec:
           annotations:
             summary: "{{ $labels.namespace }}/{{ $labels.pod }} container {{ $labels.container }} OOMKilled"
             description: >-
-              Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} restarted in the last 15m and its last termination reason is OOMKilled, i.e. the cgroup limit killed it, not the node. Read `container_memory_usage_bytes` (cgroup total, page cache included) against `kube_pod_container_resource_limits{resource="memory"}` — working set understates this and is what made pg's 1Gi limit look safe. Then read `kubectl -n {{ $labels.namespace }} get pod {{ $labels.pod }} -o yaml` for `lastState.terminated` and check whether the workload failed over or is crash-looping. For a CNPG instance this is a failover, not a restart: see the pg-health instance alerts.
+              Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} restarted in the last 15m and its last termination reason is OOMKilled, i.e. the cgroup limit killed it, not the node. The kill compares `container_memory_usage_bytes` (cgroup total, page cache included) against `kube_pod_container_resource_limits{resource="memory"}`, while `container_memory_working_set_bytes` is what the workload was actually asking for — on 2026-12-19 the two were 1006.8 and 688.2 MiB at the moment it happened, so read both before deciding whether demand or cache did it. Then read `kubectl -n {{ $labels.namespace }} get pod {{ $labels.pod }} -o yaml` for `lastState.terminated` and check whether the workload failed over or is crash-looping. For a CNPG instance this is a failover, not a restart: see the pg-health instance alerts.
 
         # ── 2. An instance went away, even briefly (the failover detector) ──────
         #
@@ -179,33 +210,62 @@ spec:
             description: >-
               No instance in namespace database reports `cnpg_pg_replication_in_recovery = 0` for 5m, i.e. every reachable instance considers itself a replica (or there are none). pg is read-only in this state even if cnpg_collector_up is still 1 on both, so this is a hard outage for every app in the cluster, not a degraded mode. Check `kubectl -n database get cluster pg -o yaml` for the PrimaryMoved / Healthy conditions and `kubectl cnpg status pg -n database` for the promotion state; if the primary is fenced, `cnpg_collector_fencing_on` (available, currently 0/0) will read 1 on it.
 
-        # ── 5. Memory headroom against the cgroup limit ─────────────────────────
+        # ── 5. Real memory demand, not page cache, against the cgroup limit ──────
         #
-        # The rule that would have warned BEFORE the incident instead of after it. It
-        # compares the cgroup total, not working set, because that is the number the
-        # kill compares against — 2026-12-19 is the proof: pg-1's working set was 717
-        # MiB while its usage was 1009 MiB at 04:57, and the usage is what crossed the
-        # 1Gi limit 100 seconds later.
+        # WHY THE BASE IS WORKING SET AND NOT the cgroup total. On this workload the
+        # total fills whatever limit it is given with page cache and sits there for hours,
+        # so a ratio of it is not a demand signal. Measured on pg-1 as primary: six
+        # scrapes 30 minutes apart (every 30th scrape, not consecutive ones) from
+        # 2026-12-18T22:58:56Z to 2026-12-19T01:28:56Z, `container_memory_usage_bytes`
+        # read 1014.7 / 1019.0 / 1018.7 / 1017.5 / 1018.8 / 1019.1 MiB against a 1024 MiB
+        # limit — 99.1% to 99.5%, and usage/limit stayed ≥ 0.98 until 01:33Z, about 2.5 h.
+        # It then gave its cache back — 0.72 at 03:41Z, below 0.9 for 123 of the 361
+        # minutes before the kill — and re-saturated from 04:25Z to 04:58Z, about 34
+        # minutes: 1006.8 MiB at 04:57Z, 100 seconds before the OOM. A rule on
+        # `usage / limit > 0.9` was therefore true for 2.5 h straight and again for the
+        # last half hour: a condition this workload returns to every time the cache
+        # backfills, not an alarm.
         #
-        # 90% of the limit, sustained 30m: high enough that a burst is not a page (the
-        # twice-daily backup already moves the working set by ~100 MiB), low enough to
-        # leave hours of runway at the observed arrival rate (~2 MiB/min in the hour
-        # before the kill, 1009 → 1073741824 is ~15 minutes of margin at that rate).
+        # WHAT THE RATIO MEASURES. `container_memory_working_set_bytes` is the same charge
+        # minus inactive file pages — the part the kernel cannot reclaim, i.e. what the
+        # workload actually asks for. The gap between it and `usage` is page cache, which
+        # the pressure path drops at no cost. Joined to
+        # `kube_pod_container_resource_limits{resource="memory"}` on (namespace, pod,
+        # container) it gives the fraction of the limit that is real demand. At the kill:
+        # peak working set 716.91 MiB over the 90 minutes before 04:58:56Z = 0.700 of the
+        # 1024 MiB limit, and on the 04:57Z scrape usage 1006.8 MiB against working set
+        # 688.2 MiB, i.e. 318.6 MiB of that charge was cache.
         #
-        # IT FIRES ON THE DEPLOYED STATE AS THIS LANDS, and that is the point: measured
-        # 06:15Z, pg-2 sat at 0.928 of its 1Gi limit and pg-1 at 0.445. The 2Gi limit in
-        # infrastructure/database/cnpg-cluster/cluster-pg.yaml is what takes pg-2 to
-        # ~0.46 and clears it — same commit, so the applied state is clean. If this rule
-        # is ever seen firing alone, either the limit was reverted or the working set
-        # has actually grown into 2Gi, and both are the incident again.
+        # 70% IS THAT MEASURED FRACTION (716.91 / 1024 = 0.700), and it scales with the
+        # limit instead of tracking a number: 0.7 x 2048 = 1433.6 MiB here. What it leaves
+        # is the cache the kill actually needed, 0.3 x 2048 = 614.4 MiB against the 318.6
+        # MiB above, so the rule trips when demand ALONE has reached twice the 716.91 MiB
+        # that died and still has room for the cache on top. It sits 420.6 MiB above the
+        # highest working set of the last 7 days (1013.0 MiB, pg-1), so it is quiet on
+        # today's shape: pg-2 read 676.5 MiB = 0.330 of its 2Gi limit at 08:55:45Z.
+        #
+        # IT WOULD HAVE FIRED BEFORE THE KILL. Replayed against the 1Gi limit, this exact
+        # expression with `for: 30m` holds continuously from 2026-12-18T23:39Z to 01:33Z
+        # (peak 0.777 at 01:29Z), so it would have alerted at 00:09Z, 4h49m before the OOM.
+        #
+        # THE GAP THIS ACCEPTS, stated so it is not mistaken for coverage: a dirty-page
+        # burst can take the cgroup total to the limit and OOM the container before the
+        # working set climbs, and 2026-12-19 is that shape — the last ~300 MiB before the
+        # kill was cache, not demand (1006.8 vs 688.2 at 04:57Z; the ratio was back under
+        # 0.7 from 01:33Z apart from a two-minute touch at 03:22Z and one sample at 04:50Z).
+        # `CNPGOOMKilled` above is the backstop for exactly that, and it is why this one is
+        # a warning whose annotation ends in a human check.
+        #
+        # The name is kept: the quantity is still compared against the cgroup limit, and a
+        # rename would miss every silence and runbook that already refers to this alert.
         - alert: CNPGMemoryNearLimit
           expr: >-
-            container_memory_usage_bytes{namespace="database", container="postgres", pod=~"pg-[0-9]+"} / on (namespace, pod, container) kube_pod_container_resource_limits{namespace="database", container="postgres", resource="memory"} > 0.9
+            container_memory_working_set_bytes{namespace="database", container="postgres", pod=~"pg-[0-9]+"} / on (namespace, pod, container) kube_pod_container_resource_limits{namespace="database", container="postgres", resource="memory"} > 0.7
 
           for: 30m
           labels:
             severity: warning
           annotations:
-            summary: "{{ $labels.pod }} is above 90% of its memory limit for 30m"
+            summary: "{{ $labels.pod }} working set is above 70% of its memory limit for 30m"
             description: >-
-              {{ $labels.pod }}'s postgres container has held more than 90% of its cgroup memory limit for 30m (cgroup total, page cache included). This is the condition that OOMKilled pg-1 on 2026-12-19; the kill is a failover, so the cost of waiting is a second failover, not a slow query. Check what grew with `container_memory_usage_bytes` against `container_memory_working_set_bytes` on the same pod (a widening gap is cache, a working set that climbed is demand), then the backup window and `kubectl -n database exec {{ $labels.pod }} -- psql -U postgres -c 'select * from pg_stat_activity where state <> $$idle$$'`.
+              The postgres container of {{ $labels.pod }} has held a working set above 70% of its cgroup memory limit for 30m. That is demand, not page cache: in the 90 minutes before the 2026-12-19 kill pg-1's working set peaked at 716.91 MiB, exactly 0.700 of its 1Gi limit, and the last scrape before the OOM read 688.2 MiB of working set with 318.6 MiB of cache on top. Compare `container_memory_working_set_bytes` with `container_memory_usage_bytes` on the same pod before acting — a widening usage gap over a flat working set is cache and belongs to CNPGOOMKilled, not here — then look for what grew: the backup window, `pg_stat_statements` through a read-only login (the swarm's service account cannot exec into this pod; a human operator can run `kubectl -n {{ $labels.namespace }} exec {{ $labels.pod }} -- psql -U postgres -c 'select * from pg_stat_activity where state <> $$idle$$'`).
