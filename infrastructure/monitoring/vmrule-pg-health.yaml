@@ -1,0 +1,211 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# pg's health: cgroup OOM, instance availability, primary presence, memory headroom.
+#
+# WHY THIS FILE EXISTS. On 2026-12-19T04:58:56Z the CNPG primary pg-1 was OOMKilled at
+# its 1Gi limit and CNPG failed over to pg-2. Nothing alerted — not then, not in the 80
+# minutes that followed, and nothing alerts on it today either. The vmrules in this
+# directory covered CNPG backups, the reaper, Flux, node readiness, stuck pods, the
+# router and Spegel; a search of every VMRule in the cluster for "OOM" returns nothing.
+# A silent failover of the one Cluster that holds every app's database is the gap this
+# closes.
+#
+# SERIES SHAPE IS LEARNED FROM THE CLUSTER, NOT FROM DOCS (the rule after
+# vmrule-volumeattachment.yaml / vmrule-pod-stuck.yaml). Every series below was queried
+# live in VMSingle on 2026-12-19T06:15Z, and the four that were wanted and did not work
+# are recorded here rather than quietly dropped:
+#
+#   USED, with the labels each actually carries:
+#     kube_pod_container_status_restarts_total{namespace,pod,container}   gauge, monotonic
+#       pg-1/postgres = 1, pg-2/postgres = 0
+#     kube_pod_container_status_last_terminated_reason{namespace,pod,container,reason}
+#       pg-1/postgres reason="OOMKilled" = 1  ← AND STILL 1 AT 06:15Z
+#     kube_pod_container_status_last_terminated_timestamp{namespace,pod,container}
+#       pg-1/postgres = 1797656336 = 2026-12-19T04:58:56Z (the kill, to the second)
+#     cnpg_collector_up{cluster,pod,container,namespace}                  cluster="pg"
+#       pg-1 = 1, pg-2 = 1; pg-1 read 0 at exactly 05:00Z and 1 again at 05:01Z
+#     cnpg_pg_replication_in_recovery{namespace,pod,container}   NO `cluster` label
+#       pg-1 = 1 (replica), pg-2 = 0 (primary)
+#     container_memory_usage_bytes{namespace,pod,container,node}
+#       pg-2/postgres = 931.2 MiB at 06:15Z
+#     kube_pod_container_resource_limits{namespace,pod,container,resource}
+#       pg-2/postgres resource="memory" = 1073741824, unit="byte"
+#
+#   WANTED AND REJECTED (this is the part that saves the next author a day):
+#     kube_pod_labels{label_cnpg_io_instanceRole=...} — returns ZERO series. The
+#       `cnpg.io/instanceRole` label exists on the pod, not in kube_pod_labels'
+#       allow-list, so no role label is available from KSM at all.
+#     cnpg_collector_replica_mode — exists, but reads 0 on BOTH instances (pg-1 = 0 on a
+#       replica). It cannot tell primary from replica and any rule built on it is a
+#       silent no-op.
+#     kube_customresource_cluster_status_* — does NOT exist. The KSM custom-resource
+#       config in helmrelease.yaml only carries `cluster_spec_online` and
+#       `cluster_spec_snapshot_owner`, i.e. policy, never the Cluster's status
+#       conditions. "Cluster is healthy" is therefore not available from KSM, which is
+#       why the availability rules below are built on cnpg_collector_up instead.
+#     cnpg_collector_fencing_on / nodes_used / manual_switchover_required /
+#       replicas_diverged — all exist and all read their healthy value (0 / 2 / 0 / 0),
+#       so they are available if a rule ever needs them, but none of them distinguishes
+#       the incident above. Noted, not used, to keep the group small.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: pg-health
+  namespace: monitoring
+spec:
+  groups:
+    - name: pg-health
+      rules:
+        # ── 1. A container in `database` died of the cgroup OOM killer ──────────
+        #
+        # THE TRAP, demonstrated rather than described: the naive form
+        #   kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+        # returns pg-1/postgres RIGHT NOW, 80 minutes after the cluster recovered, and
+        # it will keep returning it until the pod object is deleted. The series is a
+        # sticky gauge: KSM writes 1 when the container's last termination has that
+        # reason and never clears it. An alert on it is not an alert, it is a
+        # permanent page, and it is worse than nothing because it trains the reader to
+        # ignore OOM.
+        #
+        # `changes(kube_pod_container_status_last_terminated_timestamp[15m]) > 0` is
+        # tempting and also wrong: on a container that has never terminated before, the
+        # timestamp series APPEARS at the OOM with a single sample in the window, and
+        # changes() over one sample is 0 — the first OOM of any container would be the
+        # one that stays silent.
+        #
+        # What is used instead joins a counter that always exists to the reason, so the
+        # fire condition is "restarted within the window AND the last reason is
+        # OOMKilled". Verified against the incident itself: with a 2h window this
+        # expression returns exactly {namespace="database", pod="pg-1",
+        # container="postgres"} at 06:20Z, and the same expression with reason="Error"
+        # (the operator pod's own last reason) returns nothing — so the join really is
+        # selecting the OOM and not just any restart. With the 15m window below it is
+        # correctly silent now.
+        #
+        # Known blind spots, stated so they are not mistaken for coverage: a container
+        # killed and restarted twice inside the window still reports only its LAST
+        # reason, so an OOM followed by a non-OOM restart is missed; and a pod that is
+        # recreated (new name) instead of restarted in place resets restarts_total to 0,
+        # so a kill at first start is not seen. The 04:58Z incident was an in-place
+        # restart (restarts_total 0 → 1 on the same pg-1 pod), which is the common case
+        # for CNPG.
+        - alert: CNPGOOMKilled
+          expr: >-
+            increase(kube_pod_container_status_restarts_total{namespace="database"}[15m]) > 0 and on (namespace, pod, container) kube_pod_container_status_last_terminated_reason{namespace="database", reason="OOMKilled"} == 1
+
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} container {{ $labels.container }} OOMKilled"
+            description: >-
+              Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} restarted in the last 15m and its last termination reason is OOMKilled, i.e. the cgroup limit killed it, not the node. Read `container_memory_usage_bytes` (cgroup total, page cache included) against `kube_pod_container_resource_limits{resource="memory"}` — working set understates this and is what made pg's 1Gi limit look safe. Then read `kubectl -n {{ $labels.namespace }} get pod {{ $labels.pod }} -o yaml` for `lastState.terminated` and check whether the workload failed over or is crash-looping. For a CNPG instance this is a failover, not a restart: see the pg-health instance alerts.
+
+        # ── 2. An instance went away, even briefly (the failover detector) ──────
+        #
+        # This is the rule that would have caught the 2026-12-19 incident, and the only
+        # reason it needs min_over_time is the shape of what actually happened. The
+        # VMPodScrape interval is 60s and the whole outage was ONE scrape: pg-1's
+        # cnpg_collector_up read 1 at 04:59Z, 0 at 05:00Z, 1 at 05:01Z. vmalert
+        # evaluates every 60s, so any `for:` of 2m or more misses a single-instance
+        # failover completely — the condition is already gone by the third evaluation.
+        # Hence: no `for`, and the memory of the dip is carried by the range instead.
+        #
+        # 15m is the resolution time, not a threshold: the alert fires on the next
+        # evaluation after any 0 sample and stays up for 15m, then clears itself. That
+        # is deliberate. A failover is not a condition to wait on — the window only
+        # needs to be long enough that a human sees it.
+        - alert: CNPGInstanceDown
+          expr: >-
+            min_over_time(cnpg_collector_up{cluster="pg"}[15m]) < 1
+
+          labels:
+            severity: warning
+          annotations:
+            summary: "CNPG instance {{ $labels.pod }} reported down within the last 15m"
+            description: >-
+              {{ $labels.pod }} of CNPG cluster pg stopped reporting `cnpg_collector_up = 1` at least once in the last 15m. A single scrape is enough for this alert, because that is exactly how the 2026-12-19T04:58:56Z OOM failover appeared (pg-1 read 0 for one interval and was back at 1 a minute later) — so do not dismiss it as a scrape blip. Confirm with `kubectl -n database get cluster pg` (instancesReady), then `kubectl -n database get pods -l cnpg.io/cluster=pg` and the primary designation; if the primary moved, the incident is a failover and the cause is in the previous primary's last termination (see CNPGOOMKilled).
+
+        # ── 3. Degraded: running on one instance for longer than a failover ──────
+        #
+        # Rule 2 fires on the event; this one fires on the STATE. They are separate on
+        # purpose: a failover that works is 60s and rule 2 owns it, while a cluster that
+        # cannot bring the second instance back is a permanent condition that rule 2
+        # cannot distinguish from the brief dip (its 15m window clears either way).
+        #
+        # `or absent(...)` is not decoration. When every instance is down for longer
+        # than the scrape's staleness (5m), the series disappears and `count(...) < 2`
+        # returns an EMPTY vector, not 0 — the alert would go quiet at the exact moment
+        # it matters most. This is the same primitive, for the same reason, as
+        # CNPGOverrideMutation in vmrule-cnpg-backup.yaml.
+        #
+        # Labels are intentionally not used in the annotations: the comparison carries
+        # none and `absent()` returns an unlabelled series, so $labels would render
+        # empty on half the occurrences. The cluster is named literally.
+        - alert: CNPGClusterDegraded
+          expr: >-
+            count(cnpg_collector_up{cluster="pg"} == 1) < 2 or absent(cnpg_collector_up{cluster="pg"})
+
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "CNPG cluster pg is not running 2 healthy instances"
+            description: >-
+              Fewer than two instances of CNPG cluster pg have reported `cnpg_collector_up = 1` for 10m, or the series is gone entirely. The cluster is declared with `instances: 2` and required anti-affinity because it holds every app's database, so one instance is a single point of failure for all of them. Check `kubectl -n database get cluster pg` for instancesReady and the conditions, `kubectl -n database get pods -l cnpg.io/cluster=pg` for the missing instance, and whether a node is NotReady — the anti-affinity means the replacement needs a third node.
+
+        # ── 4. No primary at all — the state a failover must never end in ───────
+        #
+        # `cnpg_pg_replication_in_recovery` is the only series in this cluster that
+        # actually distinguishes primary from replica (see the rejected list at the top
+        # of this file: replica_mode reads 0 on both, the instanceRole label is not in
+        # KSM). Exactly one instance reporting 0 is the healthy shape.
+        #
+        # What this catches that rule 3 does not: an instance can be UP (`collector_up
+        # = 1`) while no instance is writable — a stuck promotion, fencing, or two
+        # instances both left in recovery. `count(... == 0) < 1` says "nobody claims to
+        # be primary", and `absent()` covers the case where both instances are gone.
+        #
+        # 5m, not 10m: promotion after a failover takes seconds (pg-2 was primary within
+        # two scrapes on 2026-12-19), so five minutes of no primary is a stuck cluster.
+        - alert: CNPGPrimaryAbsent
+          expr: >-
+            count(cnpg_pg_replication_in_recovery{namespace="database"} == 0) < 1 or absent(cnpg_pg_replication_in_recovery{namespace="database"})
+
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No CNPG instance for cluster pg is primary"
+            description: >-
+              No instance in namespace database reports `cnpg_pg_replication_in_recovery = 0` for 5m, i.e. every reachable instance considers itself a replica (or there are none). pg is read-only in this state even if cnpg_collector_up is still 1 on both, so this is a hard outage for every app in the cluster, not a degraded mode. Check `kubectl -n database get cluster pg -o yaml` for the PrimaryMoved / Healthy conditions and `kubectl cnpg status pg -n database` for the promotion state; if the primary is fenced, `cnpg_collector_fencing_on` (available, currently 0/0) will read 1 on it.
+
+        # ── 5. Memory headroom against the cgroup limit ─────────────────────────
+        #
+        # The rule that would have warned BEFORE the incident instead of after it. It
+        # compares the cgroup total, not working set, because that is the number the
+        # kill compares against — 2026-12-19 is the proof: pg-1's working set was 717
+        # MiB while its usage was 1009 MiB at 04:57, and the usage is what crossed the
+        # 1Gi limit 100 seconds later.
+        #
+        # 90% of the limit, sustained 30m: high enough that a burst is not a page (the
+        # twice-daily backup already moves the working set by ~100 MiB), low enough to
+        # leave hours of runway at the observed arrival rate (~2 MiB/min in the hour
+        # before the kill, 1009 → 1073741824 is ~15 minutes of margin at that rate).
+        #
+        # IT FIRES ON THE DEPLOYED STATE AS THIS LANDS, and that is the point: measured
+        # 06:15Z, pg-2 sat at 0.928 of its 1Gi limit and pg-1 at 0.445. The 2Gi limit in
+        # infrastructure/database/cnpg-cluster/cluster-pg.yaml is what takes pg-2 to
+        # ~0.46 and clears it — same commit, so the applied state is clean. If this rule
+        # is ever seen firing alone, either the limit was reverted or the working set
+        # has actually grown into 2Gi, and both are the incident again.
+        - alert: CNPGMemoryNearLimit
+          expr: >-
+            container_memory_usage_bytes{namespace="database", container="postgres", pod=~"pg-[0-9]+"} / on (namespace, pod, container) kube_pod_container_resource_limits{namespace="database", container="postgres", resource="memory"} > 0.9
+
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.pod }} is above 90% of its memory limit for 30m"
+            description: >-
+              {{ $labels.pod }}'s postgres container has held more than 90% of its cgroup memory limit for 30m (cgroup total, page cache included). This is the condition that OOMKilled pg-1 on 2026-12-19; the kill is a failover, so the cost of waiting is a second failover, not a slow query. Check what grew with `container_memory_usage_bytes` against `container_memory_working_set_bytes` on the same pod (a widening gap is cache, a working set that climbed is demand), then the backup window and `kubectl -n database exec {{ $labels.pod }} -- psql -U postgres -c 'select * from pg_stat_activity where state <> $$idle$$'`.
