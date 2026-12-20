@@ -25,6 +25,18 @@ spec:
     name: app-template
     namespace: flux-system
   values:
+    defaultPodOptions:
+      # NOT the GPU node (ADR-0094): 0.38 GiB of requests that cp-1 does not need
+      # to carry, beside the GPU apps that must run there.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: gpu
+                    operator: NotIn
+                    values:
+                      - "true"
     controllers:
       main:
         annotations:

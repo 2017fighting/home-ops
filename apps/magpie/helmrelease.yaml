@@ -39,11 +39,13 @@
 # Service sends it requests, and only then does the old one drain and leave.
 # Upstream's zero-drop template asks for `maxSurge: 1` / `maxUnavailable: 0` —
 # plus a `podAffinity` that only an RWO volume needs; on this RWX claim it says
-# to leave the affinity out, so #217 stays intact and nothing writes
-# `defaultPodOptions.affinity`. The chart takes the surge knobs
-# (`rollingUpdate.maxSurge`/`maxUnavailable`, chart 5.3.0), so they are written
-# out rather than left to the 25%/25% default's arithmetic — the two agree for a
-# single replica, and the written pair cannot drift with a replica count.
+# to leave that one out. The affinity this pod does carry is a PLACEMENT rule,
+# not a volume rule: it excludes the GPU node (ADR-0094), because cp-1 also
+# hosts the only kube-apiserver a transcription Job has starved. The chart
+# takes the surge knobs (`rollingUpdate.maxSurge`/`maxUnavailable`, chart
+# 5.3.0), so they are written out rather than left to the 25%/25% default's
+# arithmetic — the two agree for a single replica, and the written pair cannot
+# drift with a replica count.
 #
 # The handover rests on working `flock` between the two pods
 # (`gateway.serving.lock`): `internal/gateway/serving.go` reads a file system
@@ -90,6 +92,17 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
+      # NOT the GPU node (ADR-0094): the gateway is 0.50 GiB of requests and cp-1
+      # has no claim on them. See the header for why this is not a volume affinity.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: gpu
+                    operator: NotIn
+                    values:
+                      - "true"
       securityContext:
         fsGroup: 65532 # the image's nonroot uid/gid
         fsGroupChangePolicy: OnRootMismatch

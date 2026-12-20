@@ -100,6 +100,19 @@ spec:
     namespace: flux-system
   values:
     defaultPodOptions:
+      # NOT the GPU node (ADR-0094). This is 2.68 GiB of requests — the largest
+      # non-GPU tenant on cp-1, the one node that carries the GPU and an
+      # untainted kube-apiserver — so it is the bulk of the 3.56 GiB that gives a
+      # transcription Job room without the control plane paying for it.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: gpu
+                    operator: NotIn
+                    values:
+                      - "true"
       labels:
         # CiliumEgressGatewayPolicy selector — ADR-0025, per-node since ADR-0032
         home-ops.internal/egress: direct
