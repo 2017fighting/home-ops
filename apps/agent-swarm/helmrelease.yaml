@@ -218,7 +218,7 @@ spec:
     workerImage:
       registry: ghcr.io
       repository: 2017fighting/agent-swarm-worker
-      tag: v2.21.0-r19 # published 2026-12-18, run #17 (upstream base 2.20.0 + this layer + patches/0001 + patches/0002)
+      tag: v2.21.0-r20 # published 2026-12-18, run #17 (upstream base 2.20.0 + this layer + patches/0001 + patches/0002)
       pullPolicy: IfNotPresent
 
     # The pools' tool caches, pointed at the one directory that survives a restart. Pools are
