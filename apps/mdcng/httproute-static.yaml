@@ -1,0 +1,43 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# THE SECOND PATH THAT EXT AUTH DOES NOT SEE, and the reason it is a PREFIX rather than the one
+# exact path of httproute-manifest.yaml beside this file: next-server emits the chunk names of
+# dynamic routes as PERCENT-ENCODED paths, and VoidAuth's ProxyAuth Domain matcher refuses those
+# outright. `shared/url.ts` `normalizePath()` decodes a `%xx` only when the decoded character is
+# in `[A-Za-z0-9._~ -]`, and throws for anything else; `domainIsWildcardMatch()` swallows the
+# throw as "no match", so `server/util/proxyAuth.ts` answers 302 `/forbidden?reason=
+# proxyauth_domain_no_match` — for a correctly scoped `mdcng.<zone>/*` row and a signed-in
+# session. Upstream report: voidauth/voidauth#715.
+#
+# WHAT THAT BREAKS. A Next.js task-detail chunk is literally
+#   /_next/static/chunks/app/(app)/tasks/%5Bid%5D/page-7495f3472423fd03.js
+# — the route group `(app)` and the dynamic segment `[id]` are encoded into the URL — so the
+# gate refuses the script and the page that imports it cannot render. Measured 2026-12-20 on the
+# live edge: that URL answers `/forbidden?reason=proxyauth_domain_no_match` while the same path
+# with literal brackets is served; the same refusal hits `/%E4%B8%AD%E6%96%87` (a CJK filename) on
+# every gated app, which is voidauth#715's other half and is NOT fixed here.
+#
+# WHY A STATIC PREFIX IS SAFE TO SERVE ANONYMOUSLY. Everything under `/_next/static/` is build
+# output: content-hashed JS/CSS chunks and the fonts/media they reference, immutable by design,
+# carrying no user data. The DATA routes do not sit under it — `/_next/data/<buildId>/…` (RSC
+# payloads) and `/_next/image` (the optimizer, whose URL lives in the query string) stay behind
+# the gate, which is why this rule stops at `/_next/static/` and does not widen to `/_next`.
+#
+# PRECEDENCE: a longer PathPrefix wins over HTTPRoute `mdcng`'s `/` in the merged route table.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mdcng-next-static
+  namespace: mdcng
+spec:
+  hostnames:
+    - mdcng.${cluster_domain}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /_next/static/
+      backendRefs:
+        # the same single-service release the `mdcng` route names
+        - name: mdcng
+          port: 9208
