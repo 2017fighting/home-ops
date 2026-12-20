@@ -4,10 +4,14 @@
 # per-route SecurityPolicy is securitypolicy.yaml beside this file). The app's own login is not
 # enabled, so the gate is the only boundary — the reason this row is `gated`, not `sso`.
 #
-# ONE PATH IS CARVED OUT OF IT: `/manifest.webmanifest`, answered by httproute-manifest.yaml
-# beside this file (a Web App Manifest is fetched with credentials mode `omit`, so it can never
-# carry the session cookie; the header there carries the measurement). Every other path on this
-# hostname — `/`, `/api`, the icons — still answers to the gate.
+# TWO PATHS ARE CARVED OUT OF IT, each by its own route beside this file, because a
+# SecurityPolicy's targetRefs name an HTTPRoute as a whole:
+#   /manifest.webmanifest  httproute-manifest.yaml  — a Web App Manifest is fetched with
+#                          credentials mode `omit` (no session cookie to offer the gate)
+#   /_next/static/         httproute-static.yaml    — next-server percent-encodes the chunk names
+#                          of dynamic routes and VoidAuth's matcher refuses those paths
+# Both headers carry the measurement. Every other path on this hostname — `/`, `/api`, the
+# icons, `/_next/data/` — still answers to the gate.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
