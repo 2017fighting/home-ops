@@ -38,6 +38,26 @@
 # not convert back; rollback = restore the pre-flip pg_dump). app-template
 # defaults every controller to `strategy: Recreate` (confirmed on the live
 # Deployment), so a rolling update cannot put two versions on the DB at once.
+#
+# AUTOSIGNIN OVERLAY (initContainer `autosignin-overlay` + emptyDir below): the image bakes
+# the WHOLE jxxghp/MoviePilot-Plugins tree into /app/app/plugins at build time
+# (docker/Dockerfile `prepare_plugins` stage, pinned by fork-image.yml to jxxghp's
+# main, NOT to the fork) — so the baked AutoSignIn is whatever jxxghp had on build
+# day (3.0.18 for the 2026-12-02 build). Two host behaviours then undo any UI
+# install of the fork's newer version on every pod recreation: (1) /app/app/plugins is
+# the container's writable layer, not a volume, so a user-installed 3.0.22 dies with
+# the pod; (2) startup sync (runtime/extensions/plugin/sync.py) only restores
+# MISSING plugins — `_plugin_exists` is True for the baked copy, so the market is
+# never consulted and 3.0.18 is loaded ("版本更新由用户操作触发"). Upstream knows the
+# half of this that shows in the market page (jxxghp/MoviePilot#6524, closed as
+# works-as-designed: bind a source) but not the restart half. Hence this overlay:
+# the init container sparse-fetches the fork's plugins.v3/autosignin at the pinned
+# commit into an emptyDir, and the app mounts it over the baked directory. The
+# baked tree is otherwise untouched (the other 57 plugins and the startup sync
+# that fills user-installed ones keep working). Bump AUTOSIGNIN_REVISION together
+# with AUTOSIGNIN_TREE_SHA256 — the sha is over the sorted `sha256sum` of every file
+# under plugins.v3/autosignin at that commit, so a revision bump whose tree the fork
+# did not change is a no-op by construction.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -65,6 +85,50 @@ spec:
       main:
         annotations:
           reloader.stakater.com/auto: "true"
+        initContainers:
+          # See the AUTOSIGNIN OVERLAY note in the header. Same image as the app (git +
+          # python3 are already in it: no second image to pin or Renovate-track), runs
+          # as the app's own uid so the emptyDir is writable by the loader's pyc writes.
+          # `git fetch --depth 1 origin <sha>` (not clone-then-checkout) so ANY commit on
+          # the fork is addressable, not just the branch tip; sparse-checkout keeps it to
+          # the one plugin dir (~1 MB, 3 s measured from this pod) instead of the 53 MB
+          # codeload zip. The tree hash is the gate: a fork edit without a revision+sha
+          # bump here fails the pod loudly instead of shipping unvetted plugin code.
+          autosignin-overlay:
+            image:
+              repository: ghcr.io/2017fighting/moviepilot
+              tag: latest
+              pullPolicy: Always
+            command:
+              - /bin/bash
+              - -ec
+              - |
+                repo=/tmp/src
+                dst=/overlay/autosignin
+                git init -q "$repo"
+                git -C "$repo" remote add origin https://github.com/2017fighting/MoviePilot-Plugins.git
+                git -C "$repo" config core.sparseCheckout true
+                git -C "$repo" config core.sparseCheckoutCone false
+                printf '/plugins.v3/autosignin/\n' > "$repo/.git/info/sparse-checkout"
+                for attempt in 1 2 3; do
+                  git -C "$repo" fetch -q --depth 1 --filter=blob:none origin "$AUTOSIGNIN_REVISION" && break
+                  echo "fetch attempt $attempt failed"; sleep 3
+                done
+                git -C "$repo" checkout -q FETCH_HEAD
+                test "$(git -C "$repo" rev-parse HEAD)" = "$AUTOSIGNIN_REVISION"
+                actual=$(cd "$repo" && find plugins.v3/autosignin -type f \
+                  | sort | xargs sha256sum | sha256sum | cut -c1-64)
+                echo "autosignin tree sha256=$actual"
+                test "$actual" = "$AUTOSIGNIN_TREE_SHA256"
+                mkdir -p "$dst"
+                cp -a "$repo/plugins.v3/autosignin/." "$dst/"
+                grep -n 'plugin_version' "$dst/__init__.py"
+            env:
+              # Fork commit carrying AutoSignIn 3.0.22 (2026-12-14 merge of upstream).
+              - name: AUTOSIGNIN_REVISION
+                value: 8b95b92b0b1e4d10882e3936746f1d524f5c01a8
+              - name: AUTOSIGNIN_TREE_SHA256
+                value: 7dfea161cf808861a55da3a36a20abfd72a6657f677bfb7db0871423e9f35eee
         containers:
           app:
             image:
@@ -148,6 +212,28 @@ spec:
             port: 3000
             protocol: TCP
     persistence:
+      autosignin-overlay:
+        # The fork's AutoSignIn, materialised by the init container above and mounted
+        # over the image's baked copy. emptyDir is the whole point: it lives exactly as
+        # long as the writable layer it shadows, so the overlay and the baked tree are
+        # always from the same pod. The main container's mount is a subPath so ONLY
+        # autosignin/ is replaced — mounting the emptyDir at /app/app/plugins would hide
+        # the other 57 baked plugins.
+        type: emptyDir
+        # advancedMounts, not globalMounts: the two containers want the SAME volume at
+        # DIFFERENT paths — the init container writes it at /overlay, the app consumes
+        # only its `autosignin` subPath at the baked directory's path. (A globalMount at
+        # /app/app/plugins would hide the other 57 baked plugins; at /overlay it would
+        # leave the app reading the baked 3.0.18.) The entrypoint's `chown -R
+        # /app/app/plugins` crosses the mount point, so ownership follows the app's
+        # PUID as for every other plugin dir.
+        advancedMounts:
+          main:
+            autosignin-overlay:
+              - path: /overlay
+            app:
+              - path: /app/app/plugins/autosignin
+                subPath: autosignin
       config:
         # declared beside this file in moviepilot-settings-pvc.yaml (snap14d, ADR-0055). Both
         # chart-created claims convert together: a subset renames the survivor.
