@@ -7,8 +7,12 @@
 #
 #   ExtAuth: backend ref to Service voidauth/voidauth not permitted by any ReferenceGrant
 #
-# The four gated apps' route-scoped SecurityPolicies (ADR-0091 D3 amended) name this Service;
-# they live in the apps' own namespaces, so `from` lists all four.
+# The gated apps' route-scoped SecurityPolicies (ADR-0091 D3 amended) name this Service; they
+# live in the apps' own namespaces, so `from` lists every one of them. `scripts/lint.py` check
+# `reference_grant` holds this list to the registry's gated rows as a SET — a gated row missing
+# here is an UNACCEPTED policy (the edge then serves the name UNGATED; measured on the mdcng
+# deploy, 2026-12-20), and a name left here after its row stops being `gated` is a permission
+# nothing uses.
 apiVersion: gateway.networking.k8s.io/v1beta1
 kind: ReferenceGrant
 metadata:
@@ -19,6 +23,9 @@ spec:
     - group: gateway.envoyproxy.io
       kind: SecurityPolicy
       namespace: lanraragi
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: mdcng
     - group: gateway.envoyproxy.io
       kind: SecurityPolicy
       namespace: neokikoeru

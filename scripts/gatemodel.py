@@ -33,6 +33,10 @@ DEFAULT_SECURITY_POLICY_PATH = "infrastructure/edge/securitypolicy.yaml"
 # "the caller passed nothing" — distinct from None, which means "the file is missing"
 UNSET: object = object()
 DEFAULT_CLIENT_TRAFFIC_POLICY_PATH = "infrastructure/edge/clienttrafficpolicy.yaml"
+# The ONE ReferenceGrant that lets the gated rows' SecurityPolicies call VoidAuth's Service
+# (CONTEXT.md "Ext Auth"): a cross-namespace backendRef resolves only through a grant in the
+# BACKEND's namespace, and an ungranted policy is loud at the controller and silent at the edge.
+DEFAULT_REFERENCE_GRANT_PATH = "apps/voidauth/referencegrant.yaml"
 
 # KNOWN_NETWORKS is the ONE place a network may be named, for the one question a CIDR still
 # answers after ADR-0078: which peers the edge believes when it reads X-Forwarded-For. The
@@ -297,6 +301,97 @@ def _has_ext_auth(doc: object) -> bool:
     )
 
 
+def diagnose_reference_grant(
+    grant_doc: object | None,
+    gated_apps: Iterable[str],
+    *,
+    grant_path: str = DEFAULT_REFERENCE_GRANT_PATH,
+) -> tuple[str, ...]:
+    """The ReferenceGrant's `from` admits exactly the gated rows — no fewer, no more.
+
+    A gated row's SecurityPolicy lives in its own namespace and names a Service in `voidauth`;
+    Gateway API resolves a cross-namespace backendRef only through a ReferenceGrant in the
+    BACKEND's namespace, so the grant is the third half of a gated app and the one that lives
+    furthest from it. It is asserted as SET EQUALITY against the rows for the reason
+    `gateGroups` is: the registry is the declaration, and the two things it is held to are
+    VoidAuth's ProxyAuth table (database state, the runbook's) and this file (git's). A gated
+    row missing from `from` is an UNACCEPTED policy — measured on the `mdcng` deploy,
+    2026-12-20: the Kustomization Ready, the route Accepted, and the edge serving the name with
+    NO ext_auth at all, because `accepted=False` enforces nothing. A `from` entry for a row that
+    is no longer gated is the opposite drift: a permission nothing uses, which nobody removes.
+
+    SILENT when there are no gated rows and no grant: the file exists to admit gated rows'
+    policies, and a repo with none has nothing to admit — a missing grant there would be a
+    finding about nothing (the lint's synthetic fixture trees are exactly that repo). A grant
+    that is PRESENT is still weighed against an empty row set, because its `from` is then
+    stale by definition.
+    """
+    gated = set(gated_apps)
+    if grant_doc is None:
+        if not gated:
+            return ()
+        return (
+            f"{grant_path} is missing — every gated row's SecurityPolicy names the Service "
+            f"`voidauth/voidauth` across namespaces, and without a ReferenceGrant in the "
+            f"backend's namespace each one is `accepted=False` at the controller while the edge "
+            f"serves the name with no gate at all (ADR-0091 D3)",
+        )
+    out: list[str] = []
+    spec = yamlshape.read_mapping(
+        out,
+        grant_path,
+        grant_doc,
+        "spec",
+        why="the from/to lists that decide which policies may reach VoidAuth cannot be read "
+        "here, so whether each gated row is admitted is not weighed",
+    )
+    if spec is None:
+        return tuple(out)
+    frm = yamlshape.read_list(
+        out,
+        grant_path,
+        spec,
+        "from",
+        why="which namespaces may reference the Service cannot be read, so no gated row is "
+        "weighed",
+    )
+    if frm is None:
+        return tuple(out)
+    idx, errs = yamlshape.items(frm, "from", dict)
+    if errs:
+        return tuple(
+            out
+        ) + tuple(
+            err.format(
+                grant_path,
+                "a `from` entry that is not a mapping names no namespace, so whether a gated "
+                "row is admitted is not weighed",
+            )
+            for err in errs
+        )
+    admitted: set[str] = set()
+    for _, entry in idx:
+        if entry.get("group") == "gateway.envoyproxy.io" and entry.get("kind") == "SecurityPolicy":
+            namespace = entry.get("namespace")
+            if isinstance(namespace, str):
+                admitted.add(namespace)
+    missing = sorted(gated - admitted)
+    stale = sorted(admitted - gated)
+    if missing:
+        out.append(
+            f"{grant_path}: `from` does not admit the gated row(s) {missing} — each one's "
+            f"apps/<app>/securitypolicy.yaml names `voidauth/voidauth` across namespaces, and "
+            f"without a SecurityPolicy `from` entry the policy is `accepted=False` "
+            f"(\"not permitted by any ReferenceGrant\") while the edge serves the name UNGATED"
+        )
+    if stale:
+        out.append(
+            f"{grant_path}: `from` admits {stale} but no `gated` row carries that name — a "
+            f"permission nothing uses; drop it with the row that stopped being gated"
+        )
+    return tuple(out)
+
+
 def diagnose_gate_policy(
     security_policy_docs: Mapping[str, object],
     gated_apps: Iterable[str],
@@ -548,6 +643,7 @@ def diagnose(
     security_policy_docs: Mapping[str, object] | None = None,
     gateway_security_policy_doc: object = UNSET,
     envoy_proxy_doc: object = UNSET,
+    reference_grant_doc: object | None = None,
 ) -> tuple[GateDiagnostic, ...]:
     """Run every Gate Class / Ext Auth assertion in report order."""
     out: list[GateDiagnostic] = []
@@ -566,6 +662,10 @@ def diagnose(
             gateway_doc=gateway_doc,
             gateway_path=paths.security_policy,
         )
+    )
+    out.extend(
+        GateDiagnostic("reference_grant", "gate", msg)
+        for msg in diagnose_reference_grant(reference_grant_doc, gated)
     )
     out.extend(
         GateDiagnostic("retired_route_filters", "retired", msg)

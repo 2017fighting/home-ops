@@ -140,6 +140,7 @@ ORDER = (
     _Check("registration_graph", "4d", registration_graph),
     _Check("route_class", None),
     _Check("gate_policy", None),
+    _Check("reference_grant", None),
     _Check("retired_route_filters", None),
     _Check("ext_auth_source", "4c"),
     _Check("app_rules", "6", app_rules),
