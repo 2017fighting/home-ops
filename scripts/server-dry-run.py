@@ -53,6 +53,19 @@ is created and nothing is assumed — and a typo stays red, because `apps/foo`'s
 knows which file a refusal came from. An exempted object was NOT accepted, so the OK line counts
 it apart from the accepted ones and names it on stderr, exactly as it does ciphertext.
 
+THE EXEMPTION'S SECOND PAIRING — the Hardlink Substrate (2026-12-20). A NEW MEDIA APP has one
+object that does not live in its own root: the `media` PVC the substrate ResourceSet renders for
+it, in `NNN__rset__hardlink-substrate.yaml`. Measured on the `mdcng` deploy: the app root's four
+objects were excused and that one refusal failed the stage, so adding a media app could not push
+where a non-media app could. The substrate render has no root to pair with, so it is paired by
+MEMBERSHIP instead: a refusal from that render is excused for `<ns>` exactly when
+`clusters/home/hardlink-substrate.yaml` has a row NAMED `<ns>` AND the App Registry has a row of
+the same name — the registry row renders the Namespace, the substrate row renders the PVC into
+it, and the same commit adds both. The intersection is the guard: membership is not registration
+(CONTEXT.md › Hardlink Substrate), and a substrate name the registry does not know has no
+Namespace coming, so its refusal stays a finding. No other ResourceSet render is paired — the
+registry's own render holds every Namespace, and pairing it would excuse a typo in any of them.
+
 CRDs the cluster does not have installed are reported by the API as `no matches for kind`;
 those are a FINDING, not a skip — a root that declares a kind nothing installs would fail
 Flux's dry-run too, and that is exactly the class this stage exists to surface before push.
@@ -101,6 +114,14 @@ PROGRAM = "server-dry-run"
 # The checkout this script lives in: the exemption below is decided from the App Registry, which
 # no argument names (the rendered directory is a temp dir), so the reader is anchored to the code.
 REPOSITORY = pathlib.Path(__file__).resolve().parent.parent
+# The Hardlink Substrate's ResourceSet — the ONE render without a root that the exemption pairs
+# (see "THE EXEMPTION'S SECOND PAIRING" in the module docstring). Its membership rows are the
+# apps whose `media` PVC it renders, one namespace each.
+SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
+SUBSTRATE_RENDER = "rset__hardlink-substrate.yaml"
+# The key `registry_declarations` files the substrate's membership under: NOT a root path (no row
+# points at it), and bracketed so it can never collide with one. `declared_for` recognises it.
+SUBSTRATE_KEY = "<substrate>"
 # THE ONE REFUSAL THIS STAGE EXCUSES — see "THE ONE EXEMPTION" in the module docstring. Anchored
 # at the end of the line on purpose: kubectl reports the first error per object, so a line that
 # ENDS here was refused for the missing namespace and nothing else. A line that carries another
@@ -243,6 +264,11 @@ def registry_declarations(repo: pathlib.Path) -> tuple[dict[str, frozenset[str]]
     what anything needs. An unreadable registry is NOT an error here — it means "no exemption",
     the red direction, and the sentence comes back so the report can say the exemption was off.
     Silence would leave a new app failing with no hint that a helper had not looked.
+
+    Plus the substrate's second pairing, filed under `SUBSTRATE_KEY`: the membership names that
+    are ALSO registry rows, which is the set the substrate render's refusals are excused for. Read
+    AFTER the registry and intersected with it, so the guard (membership ∩ registration) is one
+    expression and a substrate that cannot be read widens nothing — it only drops the pairing.
     """
     import yaml
     import yamlio
@@ -256,17 +282,43 @@ def registry_declarations(repo: pathlib.Path) -> tuple[dict[str, frozenset[str]]
     except yaml.YAMLError as err:
         return {}, f"{reporead.APP_REGISTRY}: unparseable ({err.__class__.__name__})"
     rows: dict[str, set[str]] = {}
+    registered: set[str] = set()
     for doc in documents:
         if isinstance(doc, dict) and doc.get("kind") == "ResourceSet":
             for row in reporead.resourceset_inputs(doc):
+                registered.add(row["name"])
                 app_path = row.get("path")
                 if isinstance(app_path, str) and app_path.strip("./"):
                     rows.setdefault(app_path.strip("./"), set()).add(row["name"])
-    return {app_path: frozenset(names) for app_path, names in rows.items()}, None
+    declared = {app_path: frozenset(names) for app_path, names in rows.items()}
+    # The substrate pairing: excused only where a membership row and a registry row share a name.
+    try:
+        with (repo / SUBSTRATE).open(encoding="utf-8") as handle:
+            documents = list(yamlio.load_all(handle))
+    except OSError:
+        documents = []  # no substrate here: no pairing, and nothing to widen
+    except yaml.YAMLError:
+        documents = []
+    members = {
+        row["name"]
+        for doc in documents
+        if isinstance(doc, dict) and doc.get("kind") == "ResourceSet"
+        for row in reporead.resourceset_inputs(doc)
+    }
+    declared[SUBSTRATE_KEY] = frozenset(members & registered)
+    return declared, None
 
 
 def declared_for(render: pathlib.Path, declarations: dict[str, Collection[str]]) -> frozenset[str]:
-    """The namespaces the registry declares for THIS render's root — the exemption's whole scope."""
+    """The namespaces the registry declares for THIS render's root — the exemption's whole scope.
+
+    Two pairings and no more: an app root (`NNN__apps__<app>.yaml`) by its row's `path`, and the
+    substrate render (`NNN__rset__hardlink-substrate.yaml`) by membership ∩ registration under
+    `SUBSTRATE_KEY`. Every other ResourceSet render has no root and no pairing, so it returns
+    nothing — the registry's own render above all.
+    """
+    if render.name.endswith(SUBSTRATE_RENDER):
+        return frozenset(declarations.get(SUBSTRATE_KEY, ()))
     root = root_of(render)
     if root is None:
         return frozenset()
@@ -473,9 +525,16 @@ def dry_run(
     # Named per render AND namespace, so the reader can see what the OK line is counting: these
     # objects were refused for a namespace that exists in this commit and not yet in the cluster.
     notes.extend(
-        f"{render}: {count} object(s) judged against namespace {namespace!r} — {reporead.APP_REGISTRY} "
-        "declares it for this root in the same commit (its Namespace step creates it); the object "
-        "itself was not accepted, only unblocked from this one refusal"
+        f"{render}: {count} object(s) judged against namespace {namespace!r} — "
+        + (
+            f"{SUBSTRATE} names it as a member AND {reporead.APP_REGISTRY} declares its Namespace, "
+            "both in the same commit (the registry's Namespace step creates it; the substrate's PVC "
+            "waits for it)"
+            if render.endswith(SUBSTRATE_RENDER)
+            else f"{reporead.APP_REGISTRY} declares it for this root in the same commit "
+            "(its Namespace step creates it)"
+        )
+        + "; the object itself was not accepted, only unblocked from this one refusal"
         for (render, namespace), count in sorted(counts.items())
     )
     return Outcome.clean(

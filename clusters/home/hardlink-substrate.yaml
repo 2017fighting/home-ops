@@ -45,6 +45,8 @@ spec:
     # media-app membership — alphabetical; one row per co-mounting app
     - name: autosubs
     - name: jellyfin
+    # re-joined 2026-12-20 (ran 07-11 → 11-03): organises qbt's downloads into jellyfin's library
+    - name: mdcng
     - name: moviepilot
     - name: neokikoeru
     - name: qbittorrent
