@@ -2,7 +2,7 @@
 
 Pure domain logic lives in `scripts/gatemodel.py`, `scripts/hostclass.py`,
 `scripts/gateclass.py`, and `scripts/publicsurface.py`.
-This module adapts `Snapshot` to those pure interfaces: `evaluate_all(snap)` runs the six
+This module adapts `Snapshot` to those pure interfaces: `evaluate_all(snap)` runs the five
 Gate/Ext Auth checks in a single `gatemodel.diagnose(...)` pass, and `public_surface(snap)`
 runs `publicsurface.diagnose(...)`. Both share `hostclasses_of(snap)` via `Snapshot` caching.
 """
@@ -25,6 +25,7 @@ from ._common import (
 GATE_CHECKS = (
     "route_class",
     "gate_policy",
+    "reference_grant",
     "retired_route_filters",
     "ext_auth_source",
 )
@@ -49,6 +50,10 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
             doc = snap.first_doc(snap.abs(rel))
             if doc is not None:
                 security_policy_docs[rel] = doc
+    # The ReferenceGrant that admits those policies to VoidAuth's Service (CONTEXT.md "Ext Auth")
+    # — the third half of a gated row, and the one that lives in another app's directory.
+    rg_file = gatemodel.DEFAULT_REFERENCE_GRANT_PATH
+    rg_doc = snap.first_doc(snap.abs(rg_file)) if snap.exists(rg_file) else None
     route_rules = [(route.rel, route.rule_mappings) for route in routes]
     diagnostics = gatemodel.diagnose(
         resolved_gate,
@@ -63,6 +68,7 @@ def evaluate_all(snap: Snapshot) -> dict[str, list[Finding]]:
         security_policy_docs=security_policy_docs,
         gateway_security_policy_doc=gateway_sp_doc,
         envoy_proxy_doc=ep_doc,
+        reference_grant_doc=rg_doc,
     )
     grouped: dict[str, list[Finding]] = {name: [] for name in GATE_CHECKS}
     for diag in diagnostics:

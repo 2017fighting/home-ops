@@ -78,6 +78,19 @@ def _gp(doc: object, app: str = "spine", gated: tuple[str, ...] = ("spine",)) ->
     return gatemodel.diagnose_gate_policy({f"apps/{app}/securitypolicy.yaml": doc}, list(gated))
 
 
+def _green_grant(*namespaces: str) -> dict:
+    """The ReferenceGrant that admits exactly these gated rows' policies to VoidAuth's Service."""
+    return {
+        "spec": {
+            "from": [
+                {"group": "gateway.envoyproxy.io", "kind": "SecurityPolicy", "namespace": ns}
+                for ns in namespaces
+            ],
+            "to": [{"group": "", "kind": "Service", "name": "voidauth"}],
+        }
+    }
+
+
 def _green_ctp() -> dict:
     return {
         "apiVersion": "gateway.envoyproxy.io/v1alpha1",
@@ -137,8 +150,26 @@ class GateModelTest(unittest.TestCase):
             security_policy_docs={"apps/spine/securitypolicy.yaml": _green_sp()},
             gateway_security_policy_doc=None,
             envoy_proxy_doc={"spec": {}},
+            reference_grant_doc=_green_grant("spine"),
         )
         self.assertEqual(diags, (), diags)
+
+    def test_a_gated_row_the_grant_does_not_admit_is_a_diagnostic_in_the_single_pass(self):
+        """The green pass above with ONE row unadmitted: the mdcng shape, end to end through diagnose()."""
+        diags = gatemodel.diagnose(
+            _gate(),
+            ["spine"],
+            [_green_route()],
+            _green_ctp(),
+            security_policy_docs={"apps/spine/securitypolicy.yaml": _green_sp()},
+            gateway_security_policy_doc=None,
+            envoy_proxy_doc={"spec": {}},
+            reference_grant_doc=_green_grant("someone-else"),
+        )
+        self.assertEqual([d.check for d in diags], ["reference_grant"] * 2, diags)
+        # set equality, one finding per side: the unadmitted gated row, and the stale permission
+        self.assertTrue(any("does not admit the gated row(s) ['spine']" in d.message for d in diags), diags)
+        self.assertTrue(any("admits ['someone-else']" in d.message for d in diags), diags)
 
     def test_checks_evaluate_builds_hostclasses_once_for_gate(self):
         snap = lintrepo.snapshot(REPO)
@@ -279,6 +310,69 @@ class GateModelTest(unittest.TestCase):
         )
         self.assertEqual(green, ())
 
+    def test_the_reference_grant_admits_exactly_the_gated_rows(self):
+        # The third half of a gated row, in ANOTHER app's directory: without a `from` entry the
+        # policy is accepted=False at the controller and the edge serves the name UNGATED —
+        # measured on the mdcng deploy (2026-12-20), Kustomization Ready and route Accepted.
+        def _grant(*namespaces: str) -> dict:
+            return {
+                "spec": {
+                    "from": [
+                        {
+                            "group": "gateway.envoyproxy.io",
+                            "kind": "SecurityPolicy",
+                            "namespace": ns,
+                        }
+                        for ns in namespaces
+                    ],
+                    "to": [{"group": "", "kind": "Service", "name": "voidauth"}],
+                }
+            }
+
+        missing = gatemodel.diagnose_reference_grant(_grant("lanraragi"), ["lanraragi", "mdcng"])
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("does not admit the gated row(s) ['mdcng']", missing[0])
+        self.assertIn("UNGATED", missing[0])
+
+        stale = gatemodel.diagnose_reference_grant(_grant("lanraragi", "ghost"), ["lanraragi"])
+        self.assertEqual(len(stale), 1, stale)
+        self.assertIn("admits ['ghost'] but no `gated` row carries that name", stale[0])
+
+        both = gatemodel.diagnose_reference_grant(_grant("ghost"), ["lanraragi"])
+        self.assertEqual(len(both), 2, both)  # one finding each: never merged into one sentence
+
+        gone = gatemodel.diagnose_reference_grant(None, ["lanraragi"])
+        self.assertEqual(len(gone), 1, gone)
+        self.assertIn("is missing", gone[0])
+
+        # no gated rows and no grant is not a finding: the file exists to admit gated rows'
+        # policies, and a repo with none (every synthetic fixture tree) has nothing to admit
+        self.assertEqual(gatemodel.diagnose_reference_grant(None, []), ())
+        # but a PRESENT grant is still weighed against no rows — its `from` is stale by definition
+        orphan = gatemodel.diagnose_reference_grant(_grant("lanraragi"), [])
+        self.assertEqual(len(orphan), 1, orphan)
+        self.assertIn("admits ['lanraragi'] but no `gated` row", orphan[0])
+
+        # a `from` entry of another kind/group is not an admission, and order is irrelevant
+        wrong_kind = gatemodel.diagnose_reference_grant(
+            {
+                "spec": {
+                    "from": [
+                        {
+                            "group": "gateway.networking.k8s.io",
+                            "kind": "HTTPRoute",
+                            "namespace": "lanraragi",
+                        }
+                    ]
+                }
+            },
+            ["lanraragi"],
+        )
+        self.assertEqual(len(wrong_kind), 1, wrong_kind)
+        self.assertEqual(
+            gatemodel.diagnose_reference_grant(_grant("b", "a"), ["a", "b"]), ()
+        )
+
     def test_retired_route_filters_flags_legacy_filter_and_bad_shapes(self):
         route_rules = [
             (
@@ -339,6 +433,8 @@ class TotalTest(unittest.TestCase):
         for doc in (None, 7, {}, {"spec": 7}, {"metadata": 7, "spec": {}}, {"spec": {"extAuth": 7}}):
             self.assertIsInstance(gatemodel.diagnose_ext_auth_source(doc), tuple)
             self.assertIsInstance(_gp(doc), tuple)
+            self.assertIsInstance(gatemodel.diagnose_reference_grant(doc, ["spine"]), tuple)
+            self.assertIsInstance(gatemodel.diagnose_reference_grant(doc, []), tuple)
 
 
 if __name__ == "__main__":

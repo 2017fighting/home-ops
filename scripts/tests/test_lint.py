@@ -155,6 +155,13 @@ SPINE: dict[str, str] = {
               edge: sso
               deps:
                 - name: edge
+            # The directory the gated rows' ext-auth calls (the ReferenceGrant in its dir is
+            # the gated row's third half), registered so apps/voidauth is not a dangling dir.
+            - name: voidauth
+              path: apps/voidauth
+              edge: sso
+              deps:
+                - name: edge
           steps:
             - name: namespace
               timeout: 2m
@@ -418,6 +425,54 @@ SPINE: dict[str, str] = {
                 - Remote-Email
                 - Remote-Name
                 - Remote-Groups
+        """,
+    # The third half of the gated row: the ReferenceGrant (in the BACKEND's namespace) that
+    # admits apps/authelia's SecurityPolicy to VoidAuth's Service. Without it the policy is
+    # accepted=False while the edge serves the name ungated — the mdcng deploy, 2026-12-20.
+    "apps/voidauth/helmrelease.yaml": """\
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: voidauth
+        spec:
+          chartRef:
+            kind: OCIRepository
+            name: app-template
+          releaseName: voidauth
+          values:
+            service:
+              main:
+                ports:
+                  http:
+                    port: 3000
+        """,
+    "apps/voidauth/httproute.yaml": """\
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: voidauth
+        spec:
+          hostnames: ["auth.${cluster_domain}"]
+          rules:
+            - backendRefs:
+                - name: voidauth
+                  port: 3000
+        """,
+    "apps/voidauth/referencegrant.yaml": """\
+        apiVersion: gateway.networking.k8s.io/v1beta1
+        kind: ReferenceGrant
+        metadata:
+          name: ext-auth
+          namespace: voidauth
+        spec:
+          from:
+            - group: gateway.envoyproxy.io
+              kind: SecurityPolicy
+              namespace: authelia
+          to:
+            - group: ""
+              kind: Service
+              name: voidauth
         """,
     "infrastructure/edge/clienttrafficpolicy.yaml": """\
         apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -2016,6 +2071,26 @@ class LintCheckTest(FixtureTree):
         self.assert_only("gate")
         self.assertIn("securitypolicy.yaml is missing", self.messages()[0])
 
+        # the ReferenceGrant is the gated row's third half, in ANOTHER app's directory: gone,
+        # the policy above is unaccepted and the edge serves the name ungated
+        self.setUp()
+        self.delete("apps/voidauth/referencegrant.yaml")
+        self.assert_only("gate")
+        self.assertIn("apps/voidauth/referencegrant.yaml is missing", self.messages()[0])
+
+        self.setUp()
+        self.patch(
+            "apps/voidauth/referencegrant.yaml",
+            "      namespace: authelia\n",
+            "      namespace: someone-else\n",
+        )
+        # set equality: one finding for the unadmitted gated row, one for the stale permission
+        self.assertEqual(self.labels(), ["gate", "gate"], self.messages())
+        messages = "\n".join(self.messages())
+        self.assertIn("does not admit the gated row(s) ['authelia']", messages)
+        self.assertIn("UNGATED", messages)
+        self.assertIn("admits ['someone-else'] but no `gated` row", messages)
+
         self.setUp()
         self.delete("infrastructure/edge/clienttrafficpolicy.yaml")
         self.assert_only("edge")
@@ -2630,11 +2705,11 @@ class RowSchemaTest(FixtureTree):
         merged = checks.all_rows(snap)
         self.assertEqual(
             merged.keys() and set(merged),
-            {"authelia", "casdoor", "spine", "edge", "flux-webhook"},
+            {"authelia", "casdoor", "spine", "voidauth", "edge", "flux-webhook"},
         )
         self.assertEqual(merged["spine"]["edge"], "sso", "the registry row wins")
         self.assertEqual(merged["spine"]["path"], "apps/spine")
-        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine"})
+        self.assertEqual(set(checks.rows(snap)), {"authelia", "casdoor", "spine", "voidauth"})
         self.assertIn("spine", {r["name"] for r in checks.pivot_rows(snap)})
 
     def test_deps_of_reads_a_dep_declared_by_either_resourceset(self):
@@ -3783,7 +3858,7 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             result.stdout.strip(),
-            "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)",
+            "CONSISTENCY LINT: OK (4 apps, 0 substrate rows, 1 databases)",
         )
         self.assertEqual(result.stderr, "")
 
@@ -3828,7 +3903,7 @@ class CliContractTest(unittest.TestCase):
         write(self.root, rel, SCRATCH_MANIFEST)
         uncommitted = self.lint()
         self.assertEqual(uncommitted.returncode, 0, uncommitted.stdout + uncommitted.stderr)
-        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (3 apps, 0 substrate rows, 1 databases)")
+        self.assertEqual(uncommitted.stdout.strip(), "CONSISTENCY LINT: OK (4 apps, 0 substrate rows, 1 databases)")
 
         self.commit()
         committed = self.lint()
