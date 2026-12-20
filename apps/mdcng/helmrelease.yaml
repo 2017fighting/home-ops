@@ -1,0 +1,153 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# MDC-NG — self-hosted metadata scraper + library organiser for the NAS media library
+# (github.com/mdc-ng/mdc-ng; source is closed, the image is the artefact). Re-deploy of the
+# `mdcng` that ran here 2026-07-11 → 2026-11-03 (archive `b2bf8a7` / `26cea60`): same image
+# repo, same name, a different app — that one was a dashboard over other apps' data, this one
+# keeps its own working state (SQLite, WAL) and hardlinks downloads into the Jellyfin library.
+# Over the shared Hardlink Substrate with qbt/moviepilot/jellyfin (ADR-0001), so a hardlink
+# it creates lands on one filesystem with its reader.
+#
+# ONE CONTAINER, TWO PROCESSES, AND THE ENTRYPOINT RUNS AS ROOT. `/usr/local/bin/entrypoint.sh`
+# (read from the v1.43.14 image) does `addgroup $PGID`, `adduser $PUID`, `chown -R /app`,
+# `chown -R /config`, rewrites `/etc/localtime` + `/etc/timezone`, writes `/opt/frontend/.env`,
+# then starts the Rust backend under `gosu $PUID:$PGID` — and starts the Next.js frontend WITHOUT
+# gosu, i.e. as uid 0. Measured 2026-12-20 (`docker top`): `mdc_ng_app` at 1000:1500, `next-server`
+# at 0:0. That is upstream's choice and nothing here configures it away: no `runAsUser` on the
+# container (the script would fail at its first `chown`), no `readOnlyRootFilesystem` (it writes
+# `/etc/localtime` and the frontend's `.env`), and the row carries `extraNsLabels: privileged`
+# because a root container is outside `baseline`. The price of the app, stated once.
+#
+# IDENTITY: `PUID=1000 PGID=1500` is the substrate's owner:group (jellyfin's header, ADR-0001).
+# A hardlink shares the inode, so every file this app links into the library is read by jellyfin
+# through its GROUP — 1500 is what makes the link useful. `UMASK=0022` so the group gets r--.
+# The entrypoint's `chown -R /config` runs as that identity on every boot and left a fresh claim
+# `1000:1500` (measured), which is exactly what `fsGroup`/`OnRootMismatch` compare against below,
+# so kubelet never starts a recursive walk of its own. There is no `PUID=0 → skip` path in THIS
+# entrypoint (that was neokikoeru's image); the chown is unconditional.
+#
+# STATE: `/config` holds `config.json` (0600) and `data/mdc_ng.db` + `-wal`/`-shm` — SQLite in WAL
+# mode, single-writer, which is ADR-0075's block-volume shape; the claim is declared beside this
+# file in mdcng-config-pvc.yaml. Nothing in `/config` is env-driven: every setting (scrape
+# sources, watch dirs, proxy, translation, naming) is written by the WebUI into `config.json`,
+# so there is NO ConfigMap and NO SOPS secret here — the four env vars below are the whole
+# surface. The WebUI's own login (`MDC_USERNAME`/`MDC_PASSWORD`) is deliberately NOT set: the
+# row is `gated`, VoidAuth's ProxyAuth is the gate, and a second login behind it would be a
+# second credential to rotate for no boundary (CONTEXT.md "Gate Class").
+#
+# IMAGE: docker.io/mdcng/mdc, tag + INDEX digest (the manifest list carries amd64 + arm64).
+# Upstream cuts a patch most days (v1.43.9 → v1.43.14 in the six days to 2026-12-19) and each
+# release runs a schema migration, taking a compressed backup of the DB first — so the startup
+# probe is sized for a migration, not for a first boot (measured: HTTP 200 on `/api/version`
+# within ~1 s of an empty `/config`).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: mdcng
+  namespace: mdcng
+spec:
+  releaseName: mdcng # single service → named `mdcng` (the HTTPRoute backendRef)
+  interval: 30m
+  timeout: 10m # outlasts the startup probe (30 × 10s = 5m) with the usual 2x margin
+  targetNamespace: mdcng
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      securityContext:
+        # 1500 = the substrate group, and the gid the entrypoint's `addgroup $PGID` creates and
+        # chowns `/config` to. `OnRootMismatch` compares THIS value against the claim's root dir;
+        # it matches after first boot, so kubelet skips its own recursive chown on every re-attach.
+        fsGroup: 1500
+        fsGroupChangePolicy: OnRootMismatch
+    controllers:
+      main:
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: mdcng/mdc
+              tag: v1.43.14@sha256:68c7f9983214774edd06a6d3a18a21a99fbc1a10ae8b4fb4bc051ede082f621a
+              pullPolicy: IfNotPresent
+            env:
+              - name: PUID
+                value: "1000"
+              - name: PGID
+                value: "1500"
+              - name: UMASK
+                value: "0022"
+              - name: TZ
+                value: Asia/Shanghai
+            resources:
+              # Measured 2026-12-20 on an empty library: 249 MiB RSS total at idle — backend
+              # 124 MiB (Rust) + frontend 161 MiB (next-server). The request is 2x that for the
+              # first library scan and the translation/face-recognition features; the limit is
+              # headroom for a scan of the whole substrate, not a sizing of idle.
+              requests:
+                memory: 512Mi
+                cpu: 50m
+              limits:
+                memory: 2Gi
+            probes:
+              # `/api/version` — 200 with the version string, unauthenticated, served by the
+              # FRONTEND proxying the BACKEND. `/` is not usable: it answers 200 from
+              # next-server whether or not the backend is alive, and every `/health`-style path
+              # is 404 (probed 2026-12-20). This path is the one that proves both processes.
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/version
+                    port: &port 9208
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/version
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/version
+                    port: *port
+                  # 5 min: a first boot is ~1 s, but an upgrade's schema migration (with its
+                  # compressed DB backup) runs before the listener binds, and a kill mid-migration
+                  # is the one way to need that backup.
+                  periodSeconds: 10
+                  failureThreshold: 30
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 9208
+            protocol: TCP
+    persistence:
+      config:
+        # declared beside this file in mdcng-config-pvc.yaml (`truenas-iscsi-snap30d`, RWO —
+        # ADR-0075: SQLite + WAL is the block-volume shape)
+        type: persistentVolumeClaim
+        existingClaim: mdcng-config
+        globalMounts:
+          - path: /config
+      media:
+        # The Hardlink Substrate (ADR-0001): whole-dataset mount, read-write — the app's job is
+        # to organise the download tree into the library tree by hardlink, so it needs the same
+        # filesystem its reader (jellyfin) mounts. Membership is the row in
+        # clusters/home/hardlink-substrate.yaml; this block only mounts the rendered `media` PVC.
+        type: custom
+        volumeSpec:
+          persistentVolumeClaim:
+            claimName: media
+        globalMounts:
+          - path: /media

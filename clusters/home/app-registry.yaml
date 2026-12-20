@@ -238,6 +238,25 @@ spec:
       edge: native
       deps:
         - name: edge
+    # MDC-NG: the library organiser (scrape + hardlink into the Jellyfin tree) over the Hardlink
+    # Substrate — the `mdcng` that ran here until 2026-11-03, back as a different app (see the
+    # HelmRelease header). A RE-DEPLOY of the name, so the substrate row and the gate's ProxyAuth
+    # row are its two halves outside this file: the PV/PVC pair is a row in
+    # clusters/home/hardlink-substrate.yaml, and VoidAuth's `mdcng.<zone>/*` Domain row (group
+    # `auth_admins`, MFA on) must exist before this merges — `gated` is dark until it does.
+    # `privileged` because upstream's entrypoint runs as root and starts its Next.js frontend
+    # WITHOUT gosu (measured: next-server at uid 0) — not a choice this repo can configure away.
+    - name: mdcng
+      path: apps/mdcng
+      edge: gated
+      # The operator's group, like the four `gated` rows above (ADR-0091 D5): a tool that moves
+      # and deletes files in the media library is the operator's, and nobody else's.
+      gateGroups: [auth_admins]
+      extraNsLabels:
+        pod-security.kubernetes.io/enforce: privileged
+      deps:
+        - name: edge
+        - name: storage # the `media` pair from the substrate + the config claim's StorageClass
     - name: moviepilot
       path: apps/moviepilot
       edge: sso

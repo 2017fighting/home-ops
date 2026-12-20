@@ -84,6 +84,19 @@ NAMESPACE_MISSING = 'Error from server (NotFound): error when creating "STDIN": 
 # The build root of the app that produced it, and the row the same commit adds for it.
 NEW_APP_RENDER = "039__apps__piswitch.yaml"
 PISWITCH = {"apps/piswitch": frozenset({"piswitch"})}
+# The Hardlink Substrate's render and the second pairing's key (the membership ∩ registration set).
+SUBSTRATE_RENDER = "054__rset__hardlink-substrate.yaml"
+SUBSTRATE_KEY = server_dry_run.SUBSTRATE_KEY
+
+
+def substrate_render(namespace: str) -> str:
+    """The one object a new media app adds to the substrate's render: its `media` PVC."""
+    return yaml_doc(
+        apiVersion="v1",
+        kind="PersistentVolumeClaim",
+        metadata={"name": "media", "namespace": namespace},
+        spec={"storageClassName": ""},
+    )
 
 
 def new_app_render(namespace: str) -> str:
@@ -352,6 +365,60 @@ class ServerDryRunTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("002__rset__app-registry.yaml", proc.stderr)
+
+    # ---- the second pairing: the Hardlink Substrate's render, by membership ∩ registration ----
+
+    def test_the_substrates_render_is_excused_for_a_member_the_registry_declares(self):
+        """A new MEDIA app's `media` PVC lives in the substrate's render, not its own root — and
+        that one refusal failed the whole stage on the mdcng deploy (2026-12-20) while the app
+        root's four objects were excused. Same commit, two rows, one namespace."""
+        proc = self.run_in_process(
+            {SUBSTRATE_RENDER: substrate_render("mdcng")},
+            namespace="mdcng",
+            declarations={SUBSTRATE_KEY: frozenset({"mdcng"})},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("1 judged against a namespace this commit declares", proc.stdout)
+        self.assertIn(SUBSTRATE_RENDER, proc.stderr)
+        self.assertIn("names it as a member AND", proc.stderr, "the note says which two rows paired")
+
+    def test_a_substrate_member_no_registry_row_declares_is_not_excused(self):
+        """Membership is not registration (CONTEXT.md): a substrate name with no App Registry row
+        has no Namespace coming, so excusing it would be a green over a refusal that is real."""
+        proc = self.run_in_process(
+            {SUBSTRATE_RENDER: substrate_render("ghost")},
+            namespace="ghost",
+            declarations={SUBSTRATE_KEY: frozenset({"mdcng"})},  # another member, not this one
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn(SUBSTRATE_RENDER, proc.stderr)
+
+    def test_the_substrates_pairing_is_the_intersection_not_the_membership(self):
+        """The production wiring: read from THIS checkout, the set is substrate rows ∩ registry
+        rows, and the `mdcng` deploy's two rows (one in each file) are what put it there."""
+        declared, problem = server_dry_run.registry_declarations(server_dry_run.REPOSITORY)
+        self.assertIsNone(problem)
+        self.assertIn("mdcng", declared[SUBSTRATE_KEY])
+        registry_names = frozenset().union(*(
+            names for key, names in declared.items() if key != SUBSTRATE_KEY
+        ))
+        self.assertLessEqual(declared[SUBSTRATE_KEY], registry_names, "every excused name is a registry row")
+        # The pairing does not widen the per-root map: the substrate's names appear there only
+        # under their own app roots, never as a root of their own.
+        self.assertNotIn("mdcng", declared)
+
+    def test_a_second_refusal_on_the_substrates_bundle_is_still_a_finding(self):
+        """The excused namespace does not launder the refusal beside it — the substrate render holds
+        every member's PV, and an immutable-field refusal on one of those stays red."""
+        proc = self.run_in_process(
+            {SUBSTRATE_RENDER: substrate_render("mdcng")},
+            namespace="mdcng",
+            also=IMMUTABLE,
+            declarations={SUBSTRATE_KEY: frozenset({"mdcng"})},
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("immutable after creation", proc.stderr)
+        self.assertNotIn('namespaces "mdcng" not found', proc.stderr, "the excused line is not a finding")
 
     def test_a_second_refusal_on_the_same_bundle_is_still_a_finding(self):
         """One excused namespace does not launder the refusal beside it (#519's class stays red)."""

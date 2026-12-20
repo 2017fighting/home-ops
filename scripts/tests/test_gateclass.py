@@ -328,6 +328,10 @@ class RealFilesTest(unittest.TestCase):
         operator's private services (a download client, a manga library, an audio library, file
         sync) to everyone in it. `auth_admins` is that one person in VoidAuth's vocabulary, and
         it is NOT `autoAssign` (ADR-0091 D5), which is what keeps a signup out of these names.
+
+        `mdcng` joined 2026-12-20 as the fifth: a library organiser that moves and deletes files
+        in the media tree is the operator's, and its WebUI login is deliberately off — the gate
+        is the only boundary, which is what `gated` (not `sso`) promises.
         """
         rows = self.registry_rows()
         gated = {
@@ -336,7 +340,7 @@ class RealFilesTest(unittest.TestCase):
             if (gateclass.row(row.get("edge")) is not None
                 and gateclass.row(row.get("edge")).ext_auth is gateclass.ExtAuth.NONE)
         }
-        self.assertEqual(sorted(gated), ["lanraragi", "neokikoeru", "qbittorrent", "syncthing"])
+        self.assertEqual(sorted(gated), ["lanraragi", "mdcng", "neokikoeru", "qbittorrent", "syncthing"])
         for name, groups in gated.items():
             self.assertEqual(groups, ["auth_admins"], f"{name} admits {groups!r}")
 

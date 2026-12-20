@@ -1,0 +1,42 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# MDC-NG's `/config`: `config.json` (every WebUI setting — scrape sources, watch dirs, naming,
+# proxy, translation) and `data/mdc_ng.db` + `-wal`/`-shm` — the SQLite database that IS the app's
+# working state: the record of every organised file, every number/id mapping and every hardlink
+# decision it has made. Rebuilding it means re-scanning the library from scratch, and the
+# mappings it learned from 20+ scrapers are not rebuildable at all without re-scraping.
+#
+# `truenas-iscsi-snap30d` (ADR-0075): SQLite in WAL mode is the metadata-dense, single-writer
+# shape a block volume exists for — one round trip per file path is NFS's charge, and a WAL
+# checkpoint pays it on every commit. `snap30d`, not 14d: like `qbittorrent-config`, this is
+# irreplaceable and small, and 30 days is what makes a mistake found a fortnight later
+# recoverable (ADR-0055).
+#
+# ReadWriteOnce, which is the tier's own constraint (ADR-0075): a block volume has one writer.
+# app-template defaults the controller to `Recreate`, so a rollout never asks for two.
+#
+# 10Gi. A fresh boot measured 34 MiB (config.json 20 KB; the DB 4 KB + a 1.2 MB WAL that is
+# mostly schema; plus first-boot assets the image unpacks — `face_recognition_model.bin` 1.2 MB,
+# `c_number.json` 2.3 MB, `mapping_actor.xml` 1.2 MB). The DB grows with the library: qbt's
+# session DB is 1.19 GiB for ~11k torrents with resume data, and this app's rows are smaller
+# (paths, ids, statuses). A zvol is FULLY RESERVED at creation (ADR-0075), so the size is pool
+# space given up today — 10Gi is years of headroom without holding a fortnight's worth of the
+# pool for nothing.
+#
+# Fresh on purpose. The previous `mdcng` (decommissioned 2026-11-03) kept its config dataset
+# under Retain on TrueNAS (`nova/important/app/config`, subdir `mdcng`) — a July-era
+# `config.json` for a different app, which this release line neither documents importing nor
+# needs: it has no schema to migrate FROM, and nothing of value lived there. Not mounted,
+# not imported.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mdcng-config
+  namespace: mdcng
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: truenas-iscsi-snap30d
