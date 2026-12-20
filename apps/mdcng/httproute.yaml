@@ -1,8 +1,13 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# MDC-NG WebUI — gated (CONTEXT.md "Gate Class"): no bypass, VoidAuth's ProxyAuth is the gate
-# (the per-route SecurityPolicy is securitypolicy.yaml beside this file). The app's own login is
-# not enabled, so the gate is the only boundary — the reason this row is `gated`, not `sso`.
+# MDC-NG WebUI — gated (CONTEXT.md "Gate Class"): VoidAuth's ProxyAuth is the gate (the
+# per-route SecurityPolicy is securitypolicy.yaml beside this file). The app's own login is not
+# enabled, so the gate is the only boundary — the reason this row is `gated`, not `sso`.
+#
+# ONE PATH IS CARVED OUT OF IT: `/manifest.webmanifest`, answered by httproute-manifest.yaml
+# beside this file (a Web App Manifest is fetched with credentials mode `omit`, so it can never
+# carry the session cookie; the header there carries the measurement). Every other path on this
+# hostname — `/`, `/api`, the icons — still answers to the gate.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
