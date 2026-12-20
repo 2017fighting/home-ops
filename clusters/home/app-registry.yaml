@@ -244,6 +244,10 @@ spec:
     # row are its two halves outside this file: the PV/PVC pair is a row in
     # clusters/home/hardlink-substrate.yaml, and VoidAuth's `mdcng.<zone>/*` Domain row (group
     # `auth_admins`, MFA on) must exist before this merges — `gated` is dark until it does.
+    # ONE PATH SITS OUTSIDE THAT ROW: `/manifest.webmanifest`, answered by the route at
+    # apps/mdcng/httproute-manifest.yaml. A browser fetches a Web App Manifest with credentials
+    # mode `omit`, so it can never carry the session cookie — the gate would answer 302 into the
+    # login flow and the manifest would resolve to HTML. That file carries the measurement.
     # `privileged` because upstream's entrypoint runs as root and starts its Next.js frontend
     # WITHOUT gosu (measured: next-server at uid 0) — not a choice this repo can configure away.
     - name: mdcng

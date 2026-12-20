@@ -21,6 +21,12 @@
 # A ProxyAuth Domain row for `mdcng.<zone>/*` (group `auth_admins`, MFA on) must exist in
 # VoidAuth BEFORE the registry row merges — see docs/agents/commands.md; without it this name
 # answers /forbidden the moment the policy attaches.
+#
+# THIS POLICY NAMES HTTPRoute `mdcng` AND NOT `mdcng-manifest`. The second route is the one
+# exempted path (`/manifest.webmanifest`, see httproute-manifest.yaml beside this file): a browser
+# fetches a Web App Manifest with credentials mode `omit`, so a gate in front of it answers 302
+# into the login flow and the manifest resolves to HTML. Attaching this policy there would put
+# the broken behaviour back; check 4c reads targetRefs by name and the exemption is the absence.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
