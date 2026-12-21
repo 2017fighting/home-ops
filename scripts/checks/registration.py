@@ -40,6 +40,48 @@ FOREIGN_CHARTS: dict[str, str] = {
     "agent-swarm": "agent-swarm",  # oci://ghcr.io/desplega-ai/charts/agent-swarm
 }
 
+# ---------------------------------------------- the GPU-node exclusion (ADR-0094)
+# #217 retired node selectors, affinities and tolerations: a resource request is the pin, because
+# scarcity is what places a pod. A pod that must NOT run on the GPU node is the one case a request
+# cannot state — nothing on cp-1 is scarce to qbittorrent, and cp-1 is also an untainted
+# control-plane node whose kube-apiserver a 3.1 GiB transcription Job starved on 2026-12-20. So
+# these apps say "not the GPU node" and nothing else. NAMED (only a listed app) and CHECKED (the
+# affinity must be exactly that exclusion), like FOREIGN_CHARTS above: no other scheduling field
+# can ride along, and no app is excepted by accident.
+NON_GPU_NODE_AFFINITY: dict[str, str] = {
+    "magpie": "ADR-0094",
+    "outline": "ADR-0094",
+    "qbittorrent": "ADR-0094",
+}
+
+
+def gpu_node_exclusion(affinity: object) -> bool:
+    """True when `affinity` is exactly the required `gpu NotIn true` node affinity (ADR-0094)."""
+    if not isinstance(affinity, dict) or list(affinity) != ["nodeAffinity"]:
+        return False
+    node_affinity = affinity["nodeAffinity"]
+    required_field = "requiredDuringSchedulingIgnoredDuringExecution"
+    if not isinstance(node_affinity, dict) or list(node_affinity) != [required_field]:
+        return False
+    required = node_affinity[required_field]
+    if not isinstance(required, dict) or list(required) != ["nodeSelectorTerms"]:
+        return False
+    terms = required["nodeSelectorTerms"]
+    if not isinstance(terms, list) or len(terms) != 1 or not isinstance(terms[0], dict):
+        return False
+    if list(terms[0]) != ["matchExpressions"]:
+        return False
+    expressions = terms[0]["matchExpressions"]
+    if not isinstance(expressions, list) or len(expressions) != 1 or not isinstance(expressions[0], dict):
+        return False
+    expression = expressions[0]
+    return (
+        sorted(expression) == ["key", "operator", "values"]
+        and expression["key"] == "gpu"
+        and expression["operator"] == "NotIn"
+        and expression["values"] == ["true"]
+    )
+
 
 # ---------------------------------------------------------------- 1. registry
 # What a row may CARRY is check 1b's business, and that schema covers BOTH
@@ -348,7 +390,7 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                 why="the scheduling fields this check asserts cannot be read, so whether one of "
                 "them is hand-rolled is not weighed here",
             )
-            for key in ("nodeSelector", "affinity", "tolerations"):
+            for key in ("nodeSelector", "tolerations"):
                 if isinstance(dpo, dict) and key in dpo:
                     out.append(
                         _find(
@@ -356,6 +398,26 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                             f"apps/{name}/{base}: hand-rolled defaultPodOptions.{key} — "
                             f"scheduling uses resource limits, not node selectors, affinities, "
                             f"or tolerations (#217)",
+                        )
+                    )
+            if isinstance(dpo, dict) and "affinity" in dpo:
+                if name not in NON_GPU_NODE_AFFINITY:
+                    out.append(
+                        _find(
+                            "scheduling",
+                            f"apps/{name}/{base}: hand-rolled defaultPodOptions.affinity — "
+                            f"scheduling uses resource limits, not node selectors, affinities, "
+                            f"or tolerations (#217)",
+                        )
+                    )
+                elif not gpu_node_exclusion(dpo["affinity"]):
+                    out.append(
+                        _find(
+                            "scheduling",
+                            f"apps/{name}/{base}: defaultPodOptions.affinity must be exactly the "
+                            f"`gpu NotIn true` node exclusion NON_GPU_NODE_AFFINITY admits "
+                            f"({NON_GPU_NODE_AFFINITY[name]}) — a listed app may write no other "
+                            f"scheduling field (#217)",
                         )
                     )
 

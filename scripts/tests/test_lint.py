@@ -2136,6 +2136,62 @@ class LintCheckTest(FixtureTree):
         self.assertIn("resource limits", msg)
         self.assertNotIn("workload-profile component", msg)
 
+    # -- the GPU-node exclusion (ADR-0094): the one scheduling field an app may write, and
+    # only in that exact shape. A case puts a fixture app into the set for its own duration,
+    # because the set names real apps and the spine is the smallest tree that is green.
+
+    GPU_EXCLUSION = (
+        "  values:\n"
+        "    defaultPodOptions:\n"
+        "      affinity:\n"
+        "        nodeAffinity:\n"
+        "          requiredDuringSchedulingIgnoredDuringExecution:\n"
+        "            nodeSelectorTerms:\n"
+        "              - matchExpressions:\n"
+        "                  - key: gpu\n"
+        "                    operator: NotIn\n"
+        "                    values:\n"
+        "                      - 'true'\n"
+    )
+
+    def listed(self, app: str) -> None:
+        """Admit a fixture app to NON_GPU_NODE_AFFINITY for one case, and take it back out."""
+        checks.registration.NON_GPU_NODE_AFFINITY[app] = "ADR-0094"
+        self.addCleanup(checks.registration.NON_GPU_NODE_AFFINITY.pop, app)
+
+    def test_the_gpu_exclusion_is_what_a_listed_app_may_write(self):
+        """The exception is the exclusion and nothing else: a listed app with it is green."""
+        self.listed("spine")
+        self.patch("apps/spine/helmrelease.yaml", "  values:\n", self.GPU_EXCLUSION)
+        self.assertEqual([], self.messages())
+
+    def test_a_listed_app_may_not_write_any_other_affinity(self):
+        """One operator changed: the exclusion stops being an exclusion, and the case says so."""
+        self.listed("spine")
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            self.GPU_EXCLUSION.replace("operator: NotIn", "operator: In"),
+        )
+        self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("must be exactly the `gpu NotIn true` node exclusion", msg)
+
+    def test_the_exception_does_not_admit_a_node_selector(self):
+        """#217 stands for every other field, listed app or not."""
+        self.listed("spine")
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            "  values:\n    defaultPodOptions:\n      nodeSelector:\n        gpu: 'false'\n",
+        )
+        self.assert_only("scheduling")
+
+    def test_only_a_listed_app_may_write_the_exclusion(self):
+        """The named set is the name: the same file on an unlisted app is still a finding."""
+        self.patch("apps/spine/helmrelease.yaml", "  values:\n", self.GPU_EXCLUSION)
+        self.assert_only("scheduling")
+
     def test_route_hand_writing_parent_refs(self):
         self.patch(
             "apps/spine/httproute.yaml",

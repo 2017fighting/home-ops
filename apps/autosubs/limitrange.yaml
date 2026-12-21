@@ -35,10 +35,20 @@
 # SO THE NUMBERS ARE THE MEASUREMENT NOW: 2Gi memory (peak working set 2.6 GiB
 # seen again in the same incident) and 500m cpu. The trade this buys is exactly
 # the one the first paragraph asks for — on a full cp-1 the Job goes PENDING
-# instead of starting, which delays subtitles and no longer kills the CNI. No CPU
-# limit on purpose: whisper is the workload, and throttling it to a chosen number
-# of cores would make every transcription slower to buy nothing (the request is
-# what the scheduler needs; a limit only caps speed).
+# instead of starting, which delays subtitles and no longer kills the CNI.
+#
+# A 2-CORE CPU LIMIT, added 2026-12-20 (ADR-0094's incident, the same day): cp-1's
+# allocatable is 3950m and it is an untainted control-plane node, so a whisper
+# container with no limit takes the whole node's spare cores — the namespace's
+# container CPU reached 3.94 cores over the six hours before this was written
+# (2.21 at the time). 2 cores per container leaves ~2 for kube-apiserver and
+# etcd, and it is the number the request above already promised the scheduler.
+# ACCEPTED COST, plainly: a transcription throttles at 2 cores and finishes
+# later than it would have — the run that used 3.9 cores now gets 2. The earlier
+# "no CPU limit on purpose" was the right call when CPU was not what starved the
+# node; it is the wrong one beside a Job that also presses memory. The receiver
+# Deployment (which declares a memory limit but no CPU limit) inherits the same
+# cap and uses ~2 millicores, so the cap costs it nothing.
 #
 # THE k8tz INIT CONTAINER USED TO INHERIT THESE DEFAULTS, which is why
 # infrastructure/k8tz/helmrelease.yaml now pins `initContainerResources`: a pod's
@@ -60,4 +70,5 @@ spec:
         cpu: 500m
         memory: 2Gi
       default:
+        cpu: 2
         memory: 4Gi
