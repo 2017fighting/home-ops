@@ -1,67 +1,103 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # home-ops
 
+[![MIT licensed](https://img.shields.io/badge/license-MIT-brightgreen.svg?style=flat-square)](LICENSE)
 ![Validate](https://github.com/2017fighting/home-ops/workflows/Validate/badge.svg)
+[![Renovate enabled](https://img.shields.io/badge/Renovate-enabled-brightgreen?style=flat-square&logo=renovate)](https://www.mend.io/renovate/)
 
-Flux GitOps repository for a three-node Talos Linux homelab on Proxmox VE: Cilium as the CNI, Envoy Gateway at the edge behind a Cloudflare Tunnel, and self-hosted apps declared as HelmReleases (registered in `clusters/home/app-registry.yaml`). There is no application code — every object the cluster runs is declared here as YAML and reconciled by Flux, with secrets SOPS-encrypted and the VMs provisioned by Terraform.
+Flux GitOps repository for a three-Node Talos Linux cluster that runs as VMs on one Proxmox VE host: Cilium as the CNI, Envoy Gateway at the edge behind a Cloudflare Tunnel, and every self-hosted app declared as a HelmRelease and registered in one file. There is no application code — the cluster is this repository, reconciled by Flux, with secrets SOPS-encrypted and the VMs provisioned by Terraform. Read it for ideas, or fork it: the one value a fork must set is a single encrypted key.
 
-## About this repository
+## Overview
 
-This is the only source of truth for the cluster: Flux reads it, and a merge to `main` is a cutover.
-It became public on 2026-12-19 as a **rebuild** of the private repository it replaced — every
-commit's files *and messages* were filtered, with two things removed: the cluster's domain (it is
-one SOPS value, `${cluster_domain}`, in `clusters/home/flux-system/cluster-settings.sops.yaml` —
-see [ADR-0082](docs/adr/0082-the-cluster-domain-is-one-encrypted-value.md)) and a handful of
-credentials that an early planning document had quoted verbatim. The private repository is archived
-as `2017fighting/home-ops-archive` and is no longer read by anything ([ADR-0093](docs/adr/0093-this-repository-is-the-only-source-of-truth.md)).
+This is a mono repository for the homelab: Infrastructure as Code and GitOps end to end, with [Talos](https://www.talos.dev), [Kubernetes](https://kubernetes.io/), [Flux](https://github.com/fluxcd/flux2) through the Flux Operator, [Renovate](https://docs.renovatebot.com) and [GitHub Actions](https://github.com/features/actions). Three Talos Nodes share one hypervisor with a TrueNAS VM that provides all persistent storage over NFS and iSCSI; two more guests (Home Assistant and a dev desktop) are configured on the host outside git. A merge to `main` is a cutover — Flux applies it, and nothing else writes to the cluster.
 
-One consequence worth knowing before you read the record: **the commit hashes and `#PR` numbers
-cited in `docs/adr/` and in commit messages written before 2026-12-19 belong to the private
-lineage.** The filtering rewrote every hash, so a hash from that era does not resolve here, and a
-PR number names a pull request in the archive. The *decisions* are unchanged; only the identity of
-the commits is.
+## Cluster infrastructure
 
-## Requirements
+Every item is a build root under `infrastructure/`, applied by the infra pivot (`clusters/home/infra-pivot.yaml`).
 
-- [mise](https://mise.jdx.dev) — pins and installs the whole toolchain (`kustomize`, `kubeconform`, `flux`, `flux-operator`, `talosctl`, `terraform`, `sops`, `uv`, the linters).
-- `git`.
-- For anything that talks to the live cluster: a kubeconfig and a talosconfig.
-- For provisioning: the Proxmox VE API credentials and the R2 Terraform state pair, listed under [Configuration](#configuration).
+- **Networking** — [Cilium](https://github.com/cilium/cilium) is the CNI and replaces kube-proxy; [Envoy Gateway](https://github.com/envoyproxy/gateway) routes HTTP through the Gateway API (one Gateway, `edge`); `cloudflared` carries public traffic in over a Cloudflare Tunnel; Cluster DNS derives LAN records from HTTPRoutes, and this repo owns kube-dns too.
+- **Security and secrets** — secrets are SOPS-encrypted to one post-quantum age recipient ([ADR-0054](docs/adr/0054-post-quantum-sops-recipient.md)) and decrypted by Flux at apply time; cert-manager issues the edge certificate over DNS-01; [VoidAuth](https://github.com/voidauth/voidauth) is the User Directory and OIDC Provider, and its ProxyAuth is the Ext Auth gate in front of `gated` apps ([ADR-0091](docs/adr/0091-voidauth-holds-the-directory-and-answers-the-gate.md)).
+- **Storage and data protection** — the vendored `truenas-csi` driver provisions Per-app datasets over NFS and Block-backed volumes over iSCSI, each StorageClass a Snapshot class with its own retention window ([ADR-0055](docs/adr/0055-pvc-snapshots-are-a-storageclass-tier.md), [ADR-0057](docs/adr/0057-iscsi-tiers-and-the-reaper-that-bounds-recovery-points.md)); CloudNativePG runs Postgres with VolumeSnapshot recovery points bounded by cnpg-reaper; [spegel](https://github.com/spegel-org/spegel) mirrors images inside the cluster.
+- **Observability** — Vector and VictoriaMetrics collect logs and metrics, and the alerts over capacity are derived from the same recording rules the cluster is sized against.
+- **Automation** — Renovate opens PRs and GitHub auto-merges them once Validate is green ([ADR-0093](docs/adr/0093-this-repository-is-the-only-source-of-truth.md)); a `flux-webhook` Receiver reconciles on every push; reloader, reflector, k8tz, descheduler and the NVIDIA GPU operator round it out.
 
-## Installation
+## Hardware
 
-```bash
-git clone git@github.com:2017fighting/home-ops.git
-cd home-ops
-mise trust
-mise install
+- **Hypervisor** — one Proxmox VE 9.2 host: Intel CC150 (8 cores / 16 threads, 3.5 GHz), 62.6 GiB RAM, a 512 GB ZHITAI TiPlus7100 NVMe holding every VM image, 2 × Intel I210 GbE and 1 × Mellanox ConnectX-3 10 GbE. An LSI SAS2308 HBA is passed through to the NAS VM and an NVIDIA Tesla P4 to cp-1 ([docs/gpu.md](docs/gpu.md)).
+- **NAS** — a TrueNAS SCALE VM: pool `nova` is 6 × 16 TB WDC in raidz1 (87.3 TiB), pool `backup` is one 4 TB disk. It is also the NFS target Proxmox backs the VMs up to ([docs/hypervisor.md](docs/hypervisor.md)).
+- **Router** — a Celeron J4125 box with 6 × 2.5GbE (igc) and 4 GiB RAM, running ImmortalWrt 25.12: PPPoE WAN and Tailscale.
+- **Switch** — SKS7300-8GPY4XGS (兮克): 8 × 2.5GbE RJ45 + 4 × 10GbE SFP+.
+- **Power** — an APC Back-UPS BK650M2, its USB passed through to the NAS VM, which reads its status over NUT.
+
+The guests, from `qm list`:
+
+| VM | Name | Role | Memory | Disk |
+| --- | --- | --- | --- | --- |
+| 110–112 | cp-0, cp-1, cp-2 | Talos control-plane Nodes, 4 vCPU each — declared in `terraform/` | 14 GiB | 80 GiB |
+| 100 | truenas | TrueNAS SCALE, 4 vCPU — all persistent storage | 8 GiB | 32 GiB |
+| 102 | haos | Home Assistant | 2 GiB | 32 GiB |
+| 103 | dev-arch | dev desktop | 4 GiB | 64 GiB |
+
+The committed-memory ledger behind these numbers — why the host is sized the way it is, and what a Guest Freeze looks like — is in [docs/hypervisor.md](docs/hypervisor.md) and `CONTEXT.md`.
+
+## Networking
+
+Public names are an allowlist: only rows marked `public: true` in the App Registry exist in public DNS ([ADR-0051](docs/adr/0051-public-edge-is-an-allowlist.md)); every other name resolves on the tailnet only. A `gated` name passes through Ext Auth (VoidAuth's ProxyAuth); `sso` and `native` apps do not. A `preferred` row resolves through a community edge list ([ADR-0052](docs/adr/0052-one-name-resolves-through-a-community-edge.md)), and a `native` client that cannot join a tailnet may be held behind a TLS client certificate verified at Cloudflare's edge ([ADR-0063](docs/adr/0063-a-client-certificate-is-the-third-door.md)).
+
+```mermaid
+flowchart LR
+    INTERNET["Internet"] -->|"public: true names"| CF["Cloudflare: WAF + DNS"]
+    INTERNET -.->|"preferred names"| CE["community edge"]
+    CF --> TUN["cloudflared Tunnel Connector"]
+    CE -.-> TUN
+    TUN --> EDGE["Envoy Gateway: edge"]
+    LAN["LAN clients"] --> EDGE
+    TS["tailnet"] --> EDGE
+    EDGE -->|"gated"| XA["Ext Auth: VoidAuth ProxyAuth"]
+    XA --> VA["VoidAuth"]
+    XA --> APP1["the app"]
+    EDGE -->|"sso · native"| APP2["the app"]
 ```
 
-`mise install` also installs the lefthook git hooks, so a commit is formatted and linted and a push runs the same validation as CI.
+The edge probes that answer "why does this name not resolve / not answer" are in [docs/edge-debugging.md](docs/edge-debugging.md).
 
-## Configuration
+## GitOps flow
 
-Secrets are SOPS-encrypted to one post-quantum age recipient (`.sops.yaml`, `age1pq1…` — ADR-0054). Everything else comes from the environment.
+Flux pulls `main` every five minutes and on every push (the Receiver). The root sync applies `clusters/home`, which holds the FluxInstance and three ResourceSets — the infra pivot, the App Registry and the hardlink substrate. Each row becomes a Namespace and a Kustomization; a row's `deps` renders into `dependsOn`, so a database is Ready before the app that needs it is applied. Adding an app is one row in `clusters/home/app-registry.yaml`; the shared template renders everything else.
 
-- **Cluster Domain** — the zone every app is published under is not in this repository: it lives in `clusters/home/flux-system/cluster-settings.sops.yaml` and reaches the manifests as `${cluster_domain}` ([ADR-0082](docs/adr/0082-the-cluster-domain-is-one-encrypted-value.md)). A fork sets that one key and re-wraps the file to its own recipient (`sops updatekeys -y`), which is the whole of the parameterisation; nothing else spells the domain.
-- **SOPS key** — the age identity at `~/.config/sops/age/keys.txt`, without which `sops -d <file>.sops.yaml` and `sops edit` fail. Never commit a plaintext secret.
-- **Terraform** — `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN` and `PROXMOX_VE_INSECURE` from the shell; the R2 state-backend pair lives in `terraform/r2-credentials.sops.yaml` (no `.envrc` and no direnv). `scripts/bin/terraform` (via `scripts/tfgate.py`) maps that pair to the `AWS_*` names the `s3` backend reads, inside the terraform process only ([ADR-0011](docs/adr/0011-terraform-state-backend.md)).
-- **Node registry credential** — `terraform/registry-credentials.sops.yaml`, decrypted by `mise run tf-apply` alone ([ADR-0029](docs/adr/0029-node-level-registry-credentials.md)). Terraform deliberately has no `terraform.tfvars`, so an absent credential fails at `plan` instead of converging the nodes back to anonymous pulls.
-
-Read a kubeconfig out of the remote state — no apply needed:
-
-```bash
-PATH="$PWD/scripts/bin:$PATH" terraform -chdir=terraform output -raw kubeconfig > ~/.kube/config
+```mermaid
+flowchart TD
+    RN["Renovate"] -->|"opens a PR"| PR["Validate workflow"]
+    PR -->|"green: GitHub auto-merge"| MAIN["main"]
+    MAIN -->|"push, or Receiver webhook"| GR["GitRepository flux-system"]
+    GR --> ROOT["Kustomization flux-system (clusters/home)"]
+    ROOT --> FI["FluxInstance flux"]
+    FI -.->|"the Flux distribution, patched"| ROOT
+    ROOT --> RS["ResourceSets: infra-pivot · App Registry · hardlink-substrate"]
+    RS -->|"one row = Namespace + Kustomization"| KS["Kustomization per row, deps as dependsOn"]
+    KS --> APP["the row's build root: HelmRelease, HTTPRoute, …"]
+    APP --> HR["helm-controller applies the chart"]
 ```
 
-## Quick start
+## Storage
 
-Render one build root exactly as Flux would apply it:
+Every PersistentVolume comes from the NAS through `truenas-csi`. NFS carries Per-app datasets and the shared Hardlink Substrate that the media apps co-mount so cross-app hardlinks work; iSCSI carries Block-backed volumes — single-writer zvols, including the shared `pg` cluster's data, whose backups are VolumeSnapshots. Each StorageClass names a retention window (`snap90d`, `snap30d`, …) that becomes a periodic ZFS snapshot task on the NAS, and rebuildable state stays on the Node's own disk instead of crossing the network ([docs/storage-snapshots.md](docs/storage-snapshots.md)).
 
-```bash
-mise run render apps/jellyfin
+```mermaid
+flowchart LR
+    HBA["LSI SAS2308 HBA (PCIe passthrough)"] --> POOL["TrueNAS VM: pool nova"]
+    POOL --> DS["ZFS datasets"]
+    POOL --> ZV["zvols"]
+    DS -->|"NFS"| NFS["Per-app dataset · Hardlink Substrate"]
+    ZV -->|"iSCSI"| ISC["Block-backed volume · pg"]
+    NFS --> SNAP["periodic ZFS snapshots (Snapshot class)"]
+    ISC --> SNAP
+    NFS --> CSI["truenas-csi"]
+    ISC --> CSI
+    CSI --> PVC["PersistentVolumeClaims"]
+    LOCAL["each Node's own disk"] --> CACHE["Node-local cache"]
 ```
-
-App directories are plain roots with no `kustomization.yaml` — Flux autodetects every `*.yaml` in them — so `kustomize build apps/<app>` does not work; the task synthesises the file list Flux derives.
 
 ## Repository layout
 
@@ -71,34 +107,43 @@ App directories are plain roots with no `kustomization.yaml` — Flux autodetect
 | `infrastructure/<component>/` | Cluster infrastructure, one build root per component |
 | `apps/<app>/` | One app per directory: `app-template` HelmRelease, HTTPRoute, ConfigMaps, SOPS secrets |
 | `terraform/` | PVE + Talos provisioning; `terraform/cloudflare/` is a second root with its own state |
-| `CONTEXT.md`, `docs/` | Domain glossary; ADRs, GPU and hypervisor runbooks |
+| `CONTEXT.md`, `docs/` | Domain glossary; ADRs, runbooks |
 | `scripts/` | Validation, consistency lint, and the cluster-side audits |
 
-Adding an app is one row in the App Registry (`clusters/home/app-registry.yaml`); the shared template renders that row's Namespace and Kustomization. Apps that share the media dataset register in `clusters/home/hardlink-substrate.yaml` instead of declaring their own PV and PVC.
+Apps that share the media dataset register in `clusters/home/hardlink-substrate.yaml` instead of declaring their own PV and PVC.
 
-## Operating the cluster
+## Cloud dependencies
 
-Read-only, safe to run at any time:
+| Service | Used for |
+| --- | --- |
+| [Cloudflare](https://www.cloudflare.com/) | DNS for the zone, WAF, the Tunnel that carries public traffic in, client certificates at the edge, Access for one origin (`router-ssh`), and the R2 buckets holding both Terraform states |
+| [GitHub](https://github.com/) | this repository, the Validate workflow, auto-merge for Renovate's PRs, and ghcr.io as the registry every Node pulls through |
+| [Tailscale](https://tailscale.com/) | the tailnet every non-public name is reachable from |
+
+## Requirements
+
+- [mise](https://mise.jdx.dev) — pins and installs the whole toolchain (`kustomize`, `kubeconform`, `flux`, `flux-operator`, `talosctl`, `terraform`, `sops`, `uv`, the linters).
+- `git`.
+- To talk to the live cluster: a kubeconfig and a talosconfig.
+
+## Installation
 
 ```bash
-flux get kustomizations -A      # has every Kustomization applied its current revision
-flux get helmreleases -A
-mise run vmq '<promql>'         # metrics; `vlogs` for logs, `pve-api` for the hypervisor
+git clone https://github.com/2017fighting/home-ops.git
+cd home-ops
+mise trust
+mise install
 ```
 
-The audit tasks (`mise run ns-audit`, `pv-audit`, `va-audit`, `pvc-audit`, `dataset-audit`, `image-audit`, `spegel-verify`, `sizing-audit`) report objects that exist in the cluster or NAS but are declared nowhere — namespaces, volumes, claims, attachments, datasets — plus pods on a retired registry, missing peer-distribution config, and request sizing drift. Each exits 1 on a finding and 2 when it cannot look.
+`mise install` also installs the lefthook git hooks, so a commit is formatted and linted and a push runs the same validation as CI.
 
-These change live state and are run deliberately, never as a side effect: `mise run tf-apply` and `mise run tf-cloudflare-apply` (both gated by a clean fast-forwarded tree and a plan review), and any bare `kubectl apply`, `flux reconcile` or `flux suspend`. Nothing in this repo writes to the cluster on its own any more — the GPU form switch that did was retired (ADR-0039).
+## Quick start
 
-Before a Talos or Kubernetes upgrade, `mise run verify-images --talos v1.14.5 --k8s v1.35.10` pulls the whole target image set on every node; a manifest probe proves nothing.
+```bash
+mise run render apps/jellyfin
+```
 
-## Documentation
-
-- [`CONTEXT.md`](CONTEXT.md) — the glossary: Node, Guest Freeze, Egress Identity, Gate Class, and the rest of the vocabulary used across the repo.
-- [`docs/adr/`](docs/adr/) — architecture decision records; superseded ones stay as history.
-- [`docs/gpu.md`](docs/gpu.md) — the Tesla P4 passthrough, its failure modes and the recovery runbook; [`docs/hypervisor.md`](docs/hypervisor.md) — host capacity, block layer, the guest-freeze runbook, and the host rebuild on ext4 + LVM-thin ([ADR-0038](docs/adr/0038-pve-host-rebuild-9-2-ext4-lvm-thin.md)).
-- [`terraform/README.md`](terraform/README.md) and [`terraform/cloudflare/README.md`](terraform/cloudflare/README.md) — state, the apply gate, and the edge's manual switches.
-- [`docs/talos-upgrades.md`](docs/talos-upgrades.md) — the Talos/k8s upgrade order, the downtime budget, and the traps the 2026-10 window hit; `mise run verify-images` is its pre-flight.
+Renders one build root exactly as Flux would apply it. App directories are plain roots with no `kustomization.yaml` — Flux autodetects every `*.yaml` in them — so `kustomize build apps/<app>` does not work. Without the age key the render substitutes `example.com` for `${cluster_domain}` and says so on stderr.
 
 ## Testing
 
@@ -106,8 +151,34 @@ Before a Talos or Kubernetes upgrade, `mise run verify-images --talos v1.14.5 --
 bash scripts/validate.sh
 ```
 
-Renders every build root the way Flux does, schema-validates the result with kubeconform, runs the consistency lint (`scripts/lint.py`) over the registry/namespace/gate/database seams, and runs the offline contract suites the pass spells out as stages in `.mise/config.toml` — the audits', the namespace guardrail's, the renderer's, the stage list's own, plus shellcheck, ruff (`ruff.toml`; also over the Python embedded in ConfigMaps), embedded-YAML validation, and the lancache drift check. `mise run validate:checks` is that list by hand (and `mise run domain-scan` runs the local cluster-domain check over the whole tracked tree). This is the same script the pre-push hook and the Validate workflow run, so a local pass and a green CI run mean the same thing. Formatting is checked with `oxfmt --check .` (CI only; the pre-commit hook writes it).
+Renders every build root, schema-validates the result with kubeconform, runs the consistency lint (`scripts/lint.py`) and the offline contract suites, and is the same script the pre-push hook and the Validate workflow run — a local pass and a green CI run mean the same thing ([docs/agents/pr-checks.md](docs/agents/pr-checks.md)).
+
+## Forking
+
+Set one key, `cluster_domain`, in `clusters/home/flux-system/cluster-settings.sops.yaml`; put your own age recipient in `.sops.yaml` and run `sops updatekeys -y`, since a fork inherits this repository's recipient and cannot decrypt anything ([ADR-0082](docs/adr/0082-the-cluster-domain-is-one-encrypted-value.md)). The two Terraform credential files (`terraform/r2-credentials.sops.yaml`, `terraform/registry-credentials.sops.yaml`) hold no readable values for you either — recreate them with your own. The Proxmox API token comes from the shell, and `mise run tf-apply` is the only path that reaches Terraform with credentials; [terraform/README.md](terraform/README.md) has the Run section.
+
+## Project history
+
+This repository became public on 2026-12-19. Its history is the private repository's, passed through `git filter-repo` so that the cluster's domain and a handful of credentials an early planning document had quoted were removed from every commit. Every commit hash before that date resolves only in the archived `2017fighting/home-ops-archive`, and a `#PR` number written before it names a pull request there — the rule `CONTEXT.md` records under **Lineage** ([ADR-0093](docs/adr/0093-this-repository-is-the-only-source-of-truth.md)).
+
+## Documentation
+
+- [`CONTEXT.md`](CONTEXT.md) — the glossary: Node, Guest Freeze, Gate Class, Egress Identity, Hardlink Substrate, Lineage, and the rest of the vocabulary used across the repo.
+- [`docs/adr/`](docs/adr/) — architecture decision records; superseded ones stay as history.
+- [`docs/hypervisor.md`](docs/hypervisor.md) and [`docs/gpu.md`](docs/gpu.md) — the host's committed-memory ledger, the Guest Freeze runbook, and the Tesla P4 passthrough.
+- [`docs/storage-snapshots.md`](docs/storage-snapshots.md) and [`docs/talos-upgrades.md`](docs/talos-upgrades.md) — migrating and restoring a PVC, and the Talos/Kubernetes upgrade order.
+- [`docs/edge-debugging.md`](docs/edge-debugging.md) — the per-PoP probes for the public edge.
+- [`docs/agents/commands.md`](docs/agents/commands.md) — operating the cluster: Flux health, the cluster audits, pre-upgrade image verification, both Terraform roots.
+- [`terraform/README.md`](terraform/README.md) and [`terraform/cloudflare/README.md`](terraform/cloudflare/README.md) — state, the apply gate, and the edge's manual switches.
 
 ## Contributing
 
 Designs and bugs are GitHub issues — see [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and the [triage labels](docs/agents/triage-labels.md). A decision goes in `docs/adr/`, a domain term in `CONTEXT.md`. The checks a PR runs and the merge bar it clears are in [`docs/agents/pr-checks.md`](docs/agents/pr-checks.md).
+
+## Thanks
+
+Thanks to the [Home Operations](https://discord.gg/home-operations) Discord community: this repository borrows the shape of its git hooks from `home-operations/.github`, Renovate presets from `home-operations/renovate-presets`, and pulls charts through the community's `charts-mirror`. [kubesearch.dev](https://kubesearch.dev) is the place to look for how others deploy an app.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
