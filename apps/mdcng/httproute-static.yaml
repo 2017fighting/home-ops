@@ -1,9 +1,11 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
-# THE SECOND PATH THAT EXT AUTH DOES NOT SEE, and the reason it is a PREFIX rather than the one
-# exact path of httproute-manifest.yaml beside this file: next-server emits the chunk names of
-# dynamic routes as PERCENT-ENCODED paths, and VoidAuth's ProxyAuth Domain matcher refuses those
-# outright. `shared/url.ts` `normalizePath()` decodes a `%xx` only when the decoded character is
+# THE ONE PATH ON THIS GATED NAME THAT EXT AUTH DOES NOT SEE. It is a PREFIX rather than an
+# exact path because next-server emits the chunk names of dynamic routes as PERCENT-ENCODED
+# paths, and VoidAuth's ProxyAuth Domain matcher refuses those outright. The manifest exemption
+# that used to sit beside this file (`httproute-manifest.yaml`) is gone as of 2026-12-21 — mdcng
+# v1.44.0 gives `<link rel="manifest">` its `crossorigin="use-credentials"` (mdc-ng/mdc-ng#727),
+# so that path carries the cookie and answers to the gate. `shared/url.ts` `normalizePath()` decodes a `%xx` only when the decoded character is
 # in `[A-Za-z0-9._~ -]`, and throws for anything else; `domainIsWildcardMatch()` swallows the
 # throw as "no match", so `server/util/proxyAuth.ts` answers 302 `/forbidden?reason=
 # proxyauth_domain_no_match` — for a correctly scoped `mdcng.<zone>/*` row and a signed-in

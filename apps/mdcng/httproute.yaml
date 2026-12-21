@@ -4,14 +4,18 @@
 # per-route SecurityPolicy is securitypolicy.yaml beside this file). The app's own login is not
 # enabled, so the gate is the only boundary — the reason this row is `gated`, not `sso`.
 #
-# TWO PATHS ARE CARVED OUT OF IT, each by its own route beside this file, because a
-# SecurityPolicy's targetRefs name an HTTPRoute as a whole:
-#   /manifest.webmanifest  httproute-manifest.yaml  — a Web App Manifest is fetched with
-#                          credentials mode `omit` (no session cookie to offer the gate)
+# ONE PATH IS CARVED OUT OF IT, by its own route beside this file, because a SecurityPolicy's
+# targetRefs name an HTTPRoute as a whole:
 #   /_next/static/         httproute-static.yaml    — next-server percent-encodes the chunk names
 #                          of dynamic routes and VoidAuth's matcher refuses those paths
-# Both headers carry the measurement. Every other path on this hostname — `/`, `/api`, the
-# icons, `/_next/data/` — still answers to the gate.
+# The header there carries the measurement. Every other path on this hostname — `/`, `/api`, the
+# icons, `/_next/data/` — answers to the gate.
+#
+# `/manifest.webmanifest` WAS THE SECOND EXEMPTION and is gated again as of 2026-12-21: mdcng
+# v1.44.0 gives `<link rel="manifest">` its `crossorigin="use-credentials"`
+# (mdc-ng/mdc-ng#727), so the manifest fetch carries the session cookie and needs no carve-out.
+# The exemption existed because a bare link is fetched with credentials mode `omit` — the pin in
+# the HelmRelease is what makes it unnecessary, so a pin below v1.44.0 would want the file back.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

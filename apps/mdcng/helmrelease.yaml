@@ -40,6 +40,15 @@
 # release runs a schema migration, taking a compressed backup of the DB first — so the startup
 # probe is sized for a migration, not for a first boot (measured: HTTP 200 on `/api/version`
 # within ~1 s of an empty `/config`).
+#
+# v1.44.0 CARRIES mdc-ng/mdc-ng#727. `<link rel="manifest">` gained
+# `crossorigin="use-credentials"` — verified in the image, not taken from the issue: the only
+# manifest link under `/opt/frontend` is `<link rel="manifest" href="/manifest.webmanifest"
+# crossorigin="use-credentials"/>` — so the browser offers the session cookie when it fetches
+# `/manifest.webmanifest`, and the edge no longer has to exempt that path from the gate
+# (`apps/mdcng/httproute-manifest.yaml` was deleted 2026-12-21 with this bump). The two are one
+# change: pin below v1.44.0 and the bare link is back, which behind Ext Auth is a 302 into the
+# login flow and no PWA icons.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -70,7 +79,7 @@ spec:
           app:
             image:
               repository: mdcng/mdc
-              tag: v1.43.14@sha256:68c7f9983214774edd06a6d3a18a21a99fbc1a10ae8b4fb4bc051ede082f621a
+              tag: v1.44.0@sha256:0284972c5bf36a0c7176399420d6175b43318d7fe6bd8be35561780ad8bc0052
               pullPolicy: IfNotPresent
             env:
               - name: PUID
