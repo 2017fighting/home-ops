@@ -18,8 +18,8 @@
 # a cookie); inference is behind gateway keys (`sk-magpie-key-…`), which every
 # caller outside the pod must present. A browser prompt from the edge gate in
 # front of the hostname would lock out every agent — the same argument ADR-0037
-# made for bifrost, which is why this app inherits its `native` row: the gate's
-# policy table bypasses the name (`apps/opa/configmap.yaml`, ADR-0085).
+# made for bifrost, which is why this app inherits its `native` row: no Ext Auth
+# SecurityPolicy names it, so the edge never asks (ADR-0091 D3).
 #
 # NO DATABASE. Everything it keeps is files under /config: providers, gateway
 # keys, routing, sign-ins, plugins, usage. That is why this app has no cnpg

@@ -9,9 +9,9 @@
 # spec.parentRefs of every HTTPRoute in a registered app's build (CONTEXT.md
 # "Edge ParentRef"), so this file carries hostnames/rules only.
 #
-# Gate Class `native` (registry row): the edge gate bypasses the hostname
-# (`apps/opa/configmap.yaml`, ADR-0085) and Terraform derives the Cloudflare WAF
-# skip from the same row, because magpie authenticates its own two planes —
+# Gate Class `native` (registry row): no Ext Auth SecurityPolicy names the
+# hostname, so the edge never asks it for a session (ADR-0091 D3), and Terraform derives
+# the Cloudflare WAF skip from the same row, because magpie authenticates its own two planes —
 # MAGPIE_WEB_KEY for the page, gateway keys for inference — and any browser
 # prompt in front of them locks out every agent.
 # No filter, no middleware, nothing on the route: one field in the registry IS

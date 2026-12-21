@@ -5,8 +5,8 @@
 # NO AUTHENTICATION AT THE EDGE, ON PURPOSE. The caller is `punchd` on the OpenWrt
 # box — a shell script on a timer with no browser and no session — so this row is a
 # Gate Class `machine` (clusters/home/infra-pivot.yaml): the edge gate does not ask
-# it for a session (`apps/opa/configmap.yaml` states the bypass, and check 4c weighs
-# that table against this row's `edge:` — an infra row's hostname is judged like any
+# it for a session (no Ext Auth SecurityPolicy names it, and `gate_policy` asserts that
+# against this row's `edge:` — an infra row's hostname is judged like any
 # app row's since #412) and there is no Cloudflare Access application. The credential
 # is a bearer token, validated constant-time on EVERY request — including the desired list, which the ADR treats
 # as semi-public (port numbers and LAN targets, not secrets) but which is still not

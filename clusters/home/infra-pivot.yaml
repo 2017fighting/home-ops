@@ -54,8 +54,9 @@
 # A row that owns an HTTPRoute carries `edge:` — its Gate Class (CONTEXT.md
 # "Gate Class"; `monitoring`, `flux-webhook` and `punch` below do). A class outside
 # the four is check 1b's finding, and a route-bearing row with NO class is filed by
-# name too (`route_class`) — the class is what check 4c weighs the gate's policy
-# table (apps/opa/configmap.yaml) against. `edge` is deliberately absent on a row whose route is not a real
+# name too (`route_class`) — the class is what `gate_policy` weighs the gate's
+# SecurityPolicies against: a `gated` row carries one, every other row none (ADR-0091 D3).
+# `edge` is deliberately absent on a row whose route is not a real
 # name (`edge`, below — its comment says why).
 #
 # A row may also say `public: true` (ADR-0051) — and ONE infra row does:
@@ -208,7 +209,7 @@ spec:
     # Casdoor until 2026-12-16), and its route is not an App
     # Registry row, so its Gate Class is declared here: check 4c reads BOTH ResourceSets'
     # rows into one table (CONTEXT.md "Gate Class Table"), so this row's hostname is
-    # compared with the gate's policy table (`apps/opa/configmap.yaml`) exactly as an
+    # weighed against the gate's SecurityPolicies (`gate_policy`) exactly as an
     # app row's is.
     - name: monitoring
       path: infrastructure/monitoring
@@ -251,10 +252,10 @@ spec:
     # on exactly that and would page from the first evaluation onward.
     #
     # edge: machine — punchd is a shell script on a timer: no browser, no session, the
-    # credential is a bearer token. Its `bypass` row in apps/opa/configmap.yaml's
-    # hosts.json is what exempts it, and check 4c compares that against THIS row: both
-    # ResourceSets' rows feed the Gate Class table, so an infra hostname needs no
-    # exception list beside the check (the retired NON_APP_BYPASS was that list).
+    # credential is a bearer token. What exempts it is the ABSENCE of an Ext Auth
+    # SecurityPolicy for its name (ADR-0091 D3), and `gate_policy` asserts that against
+    # THIS row: both ResourceSets' rows feed the Gate Class table, so an infra hostname
+    # needs no exception list beside the check (the retired NON_APP_BYPASS was that list).
     #
     # deps: monitoring is NOT cosmetic — this root carries a VMRule and a VMServiceScrape,
     # and those CRDs are installed BY that row's HelmRelease. In the same apply the
