@@ -22,13 +22,16 @@
 # VoidAuth BEFORE the registry row merges — see docs/agents/commands.md; without it this name
 # answers /forbidden the moment the policy attaches.
 #
-# THIS POLICY NAMES HTTPRoute `mdcng` AND NEITHER EXEMPTED SIBLING. `httproute-manifest.yaml`
-# carries `/manifest.webmanifest` (a browser fetches a Web App Manifest with credentials mode
-# `omit`, so a gate in front of it answers 302 into the login flow and the manifest resolves to
-# HTML); `httproute-static.yaml` carries `/_next/static/` (next-server percent-encodes dynamic
-# route chunk names and VoidAuth's domain matcher refuses those paths, voidauth/voidauth#715).
-# Attaching this policy there would put either broken behaviour back; check 4c reads targetRefs by
-# name, and an exemption is exactly the absence of one.
+# THIS POLICY NAMES HTTPRoute `mdcng` AND NOT ITS EXEMPTED SIBLING. `httproute-static.yaml`
+# carries `/_next/static/` (next-server percent-encodes dynamic route chunk names and VoidAuth's
+# domain matcher refuses those paths, voidauth/voidauth#715). Attaching this policy there would put
+# the refusal back; check 4c reads targetRefs by name, and an exemption is exactly the absence of
+# one.
+#
+# `/manifest.webmanifest` IS GATED AGAIN as of 2026-12-21. It used to be a second exempted route
+# because a browser fetches a bare `<link rel="manifest">` with credentials mode `omit`; mdcng
+# v1.44.0 adds `crossorigin="use-credentials"` (mdc-ng/mdc-ng#727), so the cookie is offered and
+# the path answers to this policy like `/` and `/api` do.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:

@@ -244,11 +244,12 @@ spec:
     # row are its two halves outside this file: the PV/PVC pair is a row in
     # clusters/home/hardlink-substrate.yaml, and VoidAuth's `mdcng.<zone>/*` Domain row (group
     # `auth_admins`, MFA on) must exist before this merges — `gated` is dark until it does.
-    # TWO PATHS SIT OUTSIDE THAT ROW, each by its own route under apps/mdcng/: `/manifest.webmanifest`
-    # (httproute-manifest.yaml — a browser fetches a Web App Manifest with credentials mode `omit`,
-    # so it can never carry the session cookie) and `/_next/static/` (httproute-static.yaml —
-    # next-server percent-encodes dynamic-route chunk names and VoidAuth's domain matcher refuses
-    # them, voidauth/voidauth#715). Each file carries its own measurement.
+    # ONE PATH SITS OUTSIDE THAT ROW, by its own route under apps/mdcng/: `/_next/static/`
+    # (httproute-static.yaml — next-server percent-encodes dynamic-route chunk names and VoidAuth's
+    # domain matcher refuses them, voidauth/voidauth#715); the file carries the measurement.
+    # `/manifest.webmanifest` was the second until 2026-12-21: mdcng v1.44.0 added
+    # `crossorigin="use-credentials"` to `<link rel="manifest">` (mdc-ng/mdc-ng#727), so the fetch
+    # carries the cookie and the path is gated again.
     # `privileged` because upstream's entrypoint runs as root and starts its Next.js frontend
     # WITHOUT gosu (measured: next-server at uid 0) — not a choice this repo can configure away.
     - name: mdcng
