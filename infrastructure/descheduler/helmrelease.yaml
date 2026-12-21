@@ -172,6 +172,10 @@ spec:
                     - database
                     - k8tz
                     - cert-manager
+                    # agent-swarm/magpie: single-replica API + model gateway.
+                    # cp-0 evicted them 2026-12-15..21 (12-21: cpu 93% / mem 92%).
+                    - agent-swarm
+                    - magpie
           plugins:
             balance:
               enabled:
