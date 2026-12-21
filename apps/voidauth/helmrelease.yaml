@@ -75,7 +75,7 @@ spec:
           seed-theme:
             image:
               repository: ghcr.io/2017fighting/voidauth
-              tag: "v1.19.4-r1@sha256:b1293eaa8a3ce4d717d20538c31fb0f90b37d6f00b07c9968501d81c68c2583e"
+              tag: "v1.19.5-r1@sha256:bd1419bba38d150a810c1613ec7ca7ec1e18363b20fd516b2bf5afb4a60132dc"
               pullPolicy: IfNotPresent
             command:
               - node
@@ -93,7 +93,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/voidauth
-              tag: "v1.19.4-r1@sha256:b1293eaa8a3ce4d717d20538c31fb0f90b37d6f00b07c9968501d81c68c2583e"
+              tag: "v1.19.5-r1@sha256:bd1419bba38d150a810c1613ec7ca7ec1e18363b20fd516b2bf5afb4a60132dc"
               pullPolicy: IfNotPresent
             envFrom:
               - configMapRef:
