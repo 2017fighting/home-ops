@@ -281,6 +281,19 @@ gated row carries a policy, no non-gated app carries `extAuth`, no Gateway-scope
 exists, and the `ClientTrafficPolicy` CIDR is the pod network. The exit condition remains: move
 back to `ghcr.io/voidauth/voidauth` when a release carries #708 and delete the fork pin.
 
+**Amendment (2026-12-21, fourth) — the fork image is rebuilt on upstream v1.19.5.**
+Upstream released `v1.19.5` on 2026-12-20 with `voidauth/voidauth#713` (`router.all` on both
+authz endpoints) but still without #708, so the exit condition above holds and the pin moves to
+`ghcr.io/2017fighting/voidauth:v1.19.5-r1@sha256:bd1419bba38d150a810c1613ec7ca7ec1e18363b20fd516b2bf5afb4a60132dc`:
+the `fork-image` branch rebased onto `v1.19.5` (`a1c3599`) with #708 (`bc9c820`) cherry-picked on
+top, its `/authz/forward-auth` hunk resolved in favour of #708 (the regex route plus
+`forwardAuthUrl`; #713's `router.all` stays on `/authz/auth-request`). v1.19.4-r1 was cut from
+`main@9f83d1ebd`, so #703 and #699 were already in it; the rebuild adds #713, #714 (`light-dark`
+theming), #716 (wider ProxyAuth encoded-path set) and #698 (0777 `config/` and `db/`, for
+non-root runs). Verified on the published layer: `/app/dist/index.mjs` is byte-identical
+(sha256 `f6eff489efed423b…`) to a local build of that branch after `npx tsc`, `npx eslint` and
+`npm run server:build` passed, and `app/config` and `app/db` read `drwxrwxrwx`.
+
 ## Consequences
 
 - Two components and one CronJob fewer on the identity path: no OPA, no `edge` client, no
