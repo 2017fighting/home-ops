@@ -62,6 +62,17 @@ flowchart LR
 
 回答「这个名字为什么解析不到 / 为什么没响应」的边缘探测步骤在 [docs/edge-debugging.md](docs/edge-debugging.md)。
 
+### 拓扑
+
+<details>
+<summary>拓扑图：一台 Proxmox 主机和它的 VM、路由器、交换机、UPS 与边缘</summary>
+
+<img src="docs/img/topology.svg" alt="拓扑图。Internet 经 PPPoE 到 ImmortalWrt 路由器，经 Cloudflare Tunnel 到 Talos 集群里的 cloudflared，再到同样服务 LAN 和 tailnet 客户端的 Envoy Gateway edge。一台 2.5G/10G 交换机连接路由器、LAN 客户端和唯一的 Proxmox VE 主机；主机上的 VM 是三个 Talos Node（cp-1 带 Tesla P4）、带 SAS2308 HBA 和两个存储池的 TrueNAS VM、Home Assistant 和一台开发桌面。一台 APC UPS 给主机、路由器、交换机供电，并经 USB 向 NAS VM 发信号；VoidAuth 为 gated 名字应答 Ext Auth。" />
+
+用 [homelab-diagram](https://github.com/Goblinmine/homelab-diagram) 从 [`docs/img/topology.homelab.json`](docs/img/topology.homelab.json) 绘制——在编辑器里打开这个文件即可修改。它只画拓扑：不含地址、不含公网边缘的逐 PoP 细节（[docs/edge-debugging.md](docs/edge-debugging.md)）、不含存储布局（见「存储」一节的图）。
+
+</details>
+
 ## GitOps 流程
 
 Flux 每五分钟拉一次 `main`，每次 push 也会触发（经 Receiver）。root sync 应用 `clusters/home`，里面是 FluxInstance 和三个 ResourceSet——infra pivot、App Registry 和 hardlink substrate。每一行渲染成一个 Namespace 和一个 Kustomization；行上的 `deps` 渲染成 `dependsOn`，所以数据库会先 Ready，再应用依赖它的应用。加一个应用就是在 `clusters/home/app-registry.yaml` 里加一行，其余都由共享模板渲染。

@@ -62,6 +62,17 @@ flowchart LR
 
 The edge probes that answer "why does this name not resolve / not answer" are in [docs/edge-debugging.md](docs/edge-debugging.md).
 
+### Topology
+
+<details>
+<summary>The drawn topology: the Proxmox host and its VMs, the router, the switch, the UPS and the edge</summary>
+
+<img src="docs/img/topology.svg" alt="Drawn topology. The Internet reaches the ImmortalWrt router over PPPoE, and Cloudflare over a Tunnel to cloudflared inside the Talos cluster, whose Envoy Gateway edge also serves LAN and tailnet clients. A 2.5G/10G switch joins the router, the LAN clients and the one Proxmox VE host; its VMs are the three Talos Nodes (cp-1 holds the Tesla P4), the TrueNAS VM with the SAS2308 HBA and its two pools, Home Assistant and a dev desktop. An APC UPS powers the host, the router and the switch and signals the NAS VM over USB; VoidAuth answers Ext Auth for gated names." />
+
+Drawn with [homelab-diagram](https://github.com/Goblinmine/homelab-diagram) from [`docs/img/topology.homelab.json`](docs/img/topology.homelab.json) — open that file in the editor to revise it. It shows the topology only: no addresses, no per-PoP detail of the public edge ([docs/edge-debugging.md](docs/edge-debugging.md)) and no storage layout (the diagram under Storage).
+
+</details>
+
 ## GitOps flow
 
 Flux pulls `main` every five minutes and on every push (the Receiver). The root sync applies `clusters/home`, which holds the FluxInstance and three ResourceSets — the infra pivot, the App Registry and the hardlink substrate. Each row becomes a Namespace and a Kustomization; a row's `deps` renders into `dependsOn`, so a database is Ready before the app that needs it is applied. Adding an app is one row in `clusters/home/app-registry.yaml`; the shared template renders everything else.

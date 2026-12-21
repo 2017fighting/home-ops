@@ -1,0 +1,1201 @@
+{
+  "schemaVersion": 3,
+  "meta": {
+    "title": "home-ops",
+    "labels": ["hardware \u002B edge topology", "LAN \u00B7 tailnet \u00B7 no addresses"],
+    "domain": "example.com"
+  },
+  "redaction": {
+    "domain": true,
+    "domainPlaceholder": "example.com",
+    "ssidNames": true,
+    "fields": true,
+    "publicIps": true
+  },
+  "theme": "dark",
+  "themeColors": {},
+  "vlans": [
+    {
+      "id": "wan",
+      "tag": "PPPoE",
+      "name": "WAN",
+      "color": "#f85149",
+      "note": "untrusted \u00B7 the router dials it"
+    },
+    {
+      "id": "lan",
+      "name": "LAN",
+      "color": "#58a6ff",
+      "note": "one flat network"
+    },
+    {
+      "id": "tailnet",
+      "tag": "tailnet",
+      "name": "tailnet",
+      "color": "#39c5cf",
+      "note": "reaches the LAN through the router (subnet router)",
+      "overlay": true
+    }
+  ],
+  "nodes": [
+    {
+      "kind": "title",
+      "id": "title",
+      "x": 688,
+      "y": -76.5
+    },
+    {
+      "kind": "legend",
+      "title": "Legend",
+      "rows": ["access", "speed", "logical", "console", "power", "flow", "overlay"],
+      "labels": {},
+      "id": "legend",
+      "x": 688,
+      "y": 48
+    },
+    {
+      "kind": "internet",
+      "name": "Internet",
+      "note": "public: true names only",
+      "ports": [
+        {
+          "id": "wan",
+          "label": "WAN",
+          "type": "rj45",
+          "tagged": []
+        }
+      ],
+      "id": "internet",
+      "x": 1496,
+      "y": -76.5
+    },
+    {
+      "kind": "device",
+      "role": "cloud",
+      "name": "Cloudflare",
+      "type": "cloud",
+      "icons": ["cloudflare"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [
+        {
+          "icon": "glyph-shield",
+          "name": "WAF \u002B DNS",
+          "note": "public: true names"
+        },
+        {
+          "icon": "cloudflared",
+          "name": "Tunnel",
+          "note": "to the Tunnel Connector"
+        },
+        {
+          "icon": "cloudflare-zero-trust",
+          "name": "Access",
+          "note": "router-ssh only"
+        }
+      ],
+      "ssids": [],
+      "id": "cloudflare",
+      "x": 1400,
+      "y": 144
+    },
+    {
+      "kind": "device",
+      "role": "firewall",
+      "name": "router",
+      "type": "gateway",
+      "model": "Celeron J4125 \u00B7 6\u00D7 2.5GbE \u00B7 4 GiB",
+      "os": "ImmortalWrt 25.12",
+      "icons": ["router"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "wan",
+          "label": "WAN",
+          "short": "PPPoE",
+          "type": "rj45",
+          "untagged": "wan",
+          "tagged": []
+        },
+        {
+          "id": "lan1",
+          "label": "1",
+          "short": "switch",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": true,
+      "hardware": [],
+      "services": [
+        {
+          "icon": "glyph-router",
+          "name": "PPPoE",
+          "note": "WAN \u00B7 NAT"
+        },
+        {
+          "icon": "tailscale-light",
+          "name": "Tailscale",
+          "note": "subnet router \u2192 LAN"
+        },
+        {
+          "icon": "glyph-dhcp",
+          "name": "DNS \u2192 Cluster DNS",
+          "note": "LAN names \u2192 the edge"
+        }
+      ],
+      "ssids": [],
+      "overlays": ["tailnet"],
+      "id": "router",
+      "x": 984,
+      "y": 352
+    },
+    {
+      "kind": "device",
+      "role": "switch",
+      "name": "switch",
+      "type": "2.5G / 10G",
+      "model": "SKS7300-8GPY4XGS \u00B7 8\u00D7 2.5GbE \u002B 4\u00D7 10GbE SFP\u002B",
+      "icons": ["glyph-switch"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "p1",
+          "label": "1",
+          "short": "router",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        },
+        {
+          "id": "p2",
+          "label": "2",
+          "short": "LAN",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        },
+        {
+          "id": "sfp1",
+          "label": "SFP\u002B1",
+          "short": "PVE",
+          "type": "sfp",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": true,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "id": "switch",
+      "x": 983,
+      "y": 600
+    },
+    {
+      "kind": "device",
+      "role": "workstation",
+      "name": "LAN clients",
+      "type": "clients",
+      "icons": ["glyph-desktop"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "eth0",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "id": "lan-clients",
+      "x": 984,
+      "y": 752
+    },
+    {
+      "kind": "device",
+      "role": "other",
+      "name": "tailnet clients",
+      "type": "clients",
+      "icons": ["glyph-phone"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "overlays": ["tailnet"],
+      "id": "tailnet-clients",
+      "x": 2040,
+      "y": 177
+    },
+    {
+      "kind": "device",
+      "role": "server",
+      "name": "pve",
+      "type": "hypervisor",
+      "os": "Proxmox VE 9.2",
+      "icons": ["proxmox"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "sfp0",
+          "label": "SFP\u002B",
+          "type": "sfp",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": false,
+      "hardware": [
+        {
+          "icon": "glyph-cpu",
+          "label": "CPU",
+          "value": "Intel CC150",
+          "sub": "8 cores / 16 threads \u00B7 3.5 GHz"
+        },
+        {
+          "icon": "glyph-ram",
+          "label": "MEMORY",
+          "value": "62.6 GiB"
+        },
+        {
+          "icon": "glyph-ssd",
+          "label": "SSD",
+          "value": "ZHITAI TiPlus7100 512 GB",
+          "sub": "NVMe \u00B7 every VM image"
+        },
+        {
+          "icon": "glyph-nic",
+          "label": "NETWORK",
+          "value": "1\u00D7 ConnectX-3 10GbE",
+          "sub": "2\u00D7 Intel I210 GbE"
+        },
+        {
+          "icon": "glyph-hdd",
+          "label": "HBA",
+          "value": "LSI SAS2308",
+          "sub": "passthrough \u2192 truenas"
+        },
+        {
+          "icon": "glyph-gpu",
+          "label": "GPU",
+          "value": "NVIDIA Tesla P4",
+          "sub": "passthrough \u2192 cp-1"
+        }
+      ],
+      "services": [],
+      "ssids": [],
+      "id": "pve",
+      "x": 984,
+      "y": 880,
+      "w": 712
+    },
+    {
+      "kind": "item",
+      "name": "TrueNAS SCALE",
+      "type": "VM",
+      "ref": "100",
+      "icons": ["truenas-scale"],
+      "note": "SAS2308 HBA \u00B7 USB \u2192 UPS (NUT) \u00B7 all persistent storage",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "truenas",
+      "parent": "pve"
+    },
+    {
+      "kind": "item",
+      "name": "Home Assistant",
+      "type": "VM",
+      "ref": "102",
+      "icons": ["home-assistant"],
+      "note": "2 GiB",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "haos",
+      "parent": "pve"
+    },
+    {
+      "kind": "item",
+      "name": "dev-arch",
+      "type": "VM",
+      "ref": "103",
+      "icons": ["arch-linux"],
+      "note": "dev desktop",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "dev-arch",
+      "parent": "pve"
+    },
+    {
+      "kind": "item",
+      "name": "cp-0",
+      "type": "VM",
+      "ref": "110",
+      "icons": ["talos"],
+      "note": "Talos Node \u00B7 4 vCPU \u00B7 14 GiB",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "cp-0",
+      "parent": "pve"
+    },
+    {
+      "kind": "item",
+      "name": "cp-1",
+      "type": "VM",
+      "ref": "111",
+      "icons": ["talos"],
+      "note": "Talos Node \u00B7 Tesla P4",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "cp-1",
+      "parent": "pve"
+    },
+    {
+      "kind": "item",
+      "name": "cp-2",
+      "type": "VM",
+      "ref": "112",
+      "icons": ["talos"],
+      "note": "Talos Node \u00B7 4 vCPU \u00B7 14 GiB",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "cp-2",
+      "parent": "pve"
+    },
+    {
+      "kind": "item",
+      "name": "nova",
+      "type": "POOL",
+      "icons": ["glyph-pool"],
+      "note": "6 \u00D7 16 TB WDC \u00B7 87.3 TiB",
+      "docker": false,
+      "rows": [
+        {
+          "name": "data/\u003Capp\u003E",
+          "note": "Per-app datasets \u00B7 NFS"
+        },
+        {
+          "name": "data/media",
+          "note": "Hardlink Substrate \u00B7 NFS"
+        },
+        {
+          "name": "k8s",
+          "note": "Block-backed volumes \u00B7 iSCSI"
+        }
+      ],
+      "column": 0,
+      "pool": {
+        "vdevs": [
+          {
+            "role": "data",
+            "layout": "RAIDZ1",
+            "disk": "hdd",
+            "count": 6,
+            "model": "WDC 16 TB"
+          }
+        ]
+      },
+      "id": "pool-nova",
+      "parent": "truenas"
+    },
+    {
+      "kind": "item",
+      "name": "backup",
+      "type": "POOL",
+      "icons": ["glyph-pool"],
+      "note": "1 \u00D7 4 TB \u00B7 Proxmox backs the VMs up to it (NFS)",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "pool-backup",
+      "parent": "truenas"
+    },
+    {
+      "kind": "device",
+      "role": "cluster",
+      "name": "Talos cluster",
+      "type": "Talos",
+      "icons": ["kubernetes"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "members": ["cp-0", "cp-1", "cp-2"],
+      "id": "talos",
+      "x": 1760,
+      "y": 1524,
+      "w": 1256
+    },
+    {
+      "kind": "zone",
+      "name": "edge",
+      "note": "networking \u00B7 the public door",
+      "columns": 2,
+      "id": "edge",
+      "parent": "talos"
+    },
+    {
+      "kind": "item",
+      "name": "cloudflared",
+      "type": "INFRA",
+      "icons": ["cloudflared"],
+      "note": "Tunnel Connector",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "cloudflared",
+      "parent": "edge"
+    },
+    {
+      "kind": "item",
+      "name": "Envoy Gateway",
+      "type": "INFRA",
+      "icons": ["glyph-shield"],
+      "note": "Gateway edge \u00B7 LAN \u002B tailnet",
+      "docker": false,
+      "rows": [],
+      "column": 1,
+      "id": "gateway-edge",
+      "parent": "edge"
+    },
+    {
+      "kind": "zone",
+      "name": "identity",
+      "columns": 1,
+      "id": "identity",
+      "parent": "talos"
+    },
+    {
+      "kind": "zone",
+      "name": "apps",
+      "note": "one namespace per App Registry row",
+      "columns": 1,
+      "id": "apps",
+      "parent": "talos"
+    },
+    {
+      "kind": "item",
+      "name": "gated apps",
+      "type": "APP",
+      "icons": ["glyph-app"],
+      "note": "Ext Auth answers for them",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "apps-gated",
+      "parent": "apps"
+    },
+    {
+      "kind": "item",
+      "name": "sso \u00B7 native apps",
+      "type": "APP",
+      "icons": ["glyph-app"],
+      "note": "own login, or none",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "apps-open",
+      "parent": "apps"
+    },
+    {
+      "kind": "device",
+      "role": "ups",
+      "name": "ups",
+      "type": "power",
+      "model": "APC Back-UPS BK650M2",
+      "config": "USB \u2192 TrueNAS VM \u00B7 NUT",
+      "icons": ["ups"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "id": "ups",
+      "x": 688,
+      "y": 1802
+    },
+    {
+      "kind": "item",
+      "name": "VoidAuth",
+      "type": "APP",
+      "icons": ["voidauth"],
+      "note": "Ext Auth \u00B7 User Directory",
+      "docker": false,
+      "rows": [],
+      "column": 0,
+      "id": "voidauth",
+      "parent": "identity"
+    }
+  ],
+  "links": [
+    {
+      "id": "wan-pppoe",
+      "kind": "tunnel",
+      "a": {
+        "node": "internet",
+        "port": "wan",
+        "side": "bottom"
+      },
+      "b": {
+        "node": "router",
+        "port": "wan",
+        "side": "top"
+      },
+      "label": "PPPoE",
+      "vlan": "wan",
+      "labelAt": 0.1572,
+      "waypoints": [
+        {
+          "x": 1323.458,
+          "y": 120
+        }
+      ]
+    },
+    {
+      "id": "router-switch",
+      "kind": "cable",
+      "a": {
+        "node": "router",
+        "port": "lan1",
+        "side": "bottom"
+      },
+      "b": {
+        "node": "switch",
+        "port": "p1",
+        "side": "top"
+      },
+      "speed": "2.5G",
+      "waypoints": [
+        {
+          "x": 1425.476,
+          "y": 618
+        }
+      ]
+    },
+    {
+      "id": "switch-pve",
+      "kind": "cable",
+      "a": {
+        "node": "switch",
+        "port": "sfp1",
+        "side": "bottom"
+      },
+      "b": {
+        "node": "pve",
+        "port": "sfp0",
+        "side": "top",
+        "at": 182.12599999999998
+      },
+      "speed": "10G",
+      "waypoints": [
+        {
+          "x": 1166.126,
+          "y": 888
+        }
+      ]
+    },
+    {
+      "id": "switch-lan",
+      "kind": "cable",
+      "a": {
+        "node": "switch",
+        "port": "p2",
+        "side": "bottom"
+      },
+      "b": {
+        "node": "lan-clients",
+        "port": "eth0",
+        "side": "top",
+        "at": 224.4459999999999
+      },
+      "speed": "2.5G",
+      "waypoints": [
+        {
+          "x": 1208.446,
+          "y": 770
+        }
+      ]
+    },
+    {
+      "id": "internet-cloudflare",
+      "kind": "flow",
+      "a": {
+        "node": "internet",
+        "side": "bottom",
+        "at": 206
+      },
+      "b": {
+        "node": "cloudflare",
+        "side": "top",
+        "at": 302
+      },
+      "label": "public: true names",
+      "waypoints": []
+    },
+    {
+      "id": "cloudflare-tunnel",
+      "kind": "tunnel",
+      "a": {
+        "node": "cloudflare",
+        "side": "bottom",
+        "at": 307
+      },
+      "b": {
+        "node": "cloudflared",
+        "side": "top",
+        "at": 206
+      },
+      "label": "Cloudflare Tunnel",
+      "waypoints": [
+        {
+          "x": 2002,
+          "y": 1740
+        }
+      ]
+    },
+    {
+      "id": "cloudflared-edge",
+      "kind": "flow",
+      "a": {
+        "node": "cloudflared"
+      },
+      "b": {
+        "node": "gateway-edge"
+      },
+      "label": "public HTTP",
+      "waypoints": []
+    },
+    {
+      "id": "edge-extauth",
+      "kind": "flow",
+      "a": {
+        "node": "gateway-edge"
+      },
+      "b": {
+        "node": "voidauth"
+      },
+      "label": "Ext Auth \u00B7 gated",
+      "waypoints": []
+    },
+    {
+      "id": "edge-gated",
+      "kind": "flow",
+      "a": {
+        "node": "gateway-edge",
+        "side": "top",
+        "at": 187
+      },
+      "b": {
+        "node": "apps-gated",
+        "side": "top",
+        "at": 83
+      },
+      "label": "gated",
+      "waypoints": [
+        {
+          "x": 3195,
+          "y": 1740
+        }
+      ]
+    },
+    {
+      "id": "edge-open",
+      "kind": "flow",
+      "a": {
+        "node": "gateway-edge",
+        "side": "bottom",
+        "at": 186
+      },
+      "b": {
+        "node": "apps-open",
+        "side": "left",
+        "at": 28
+      },
+      "label": "sso \u00B7 native",
+      "labelAt": 0.6195,
+      "waypoints": [
+        {
+          "x": 2802,
+          "y": 1863
+        }
+      ]
+    },
+    {
+      "id": "lan-edge",
+      "kind": "flow",
+      "a": {
+        "node": "lan-clients",
+        "side": "right",
+        "at": 84
+      },
+      "b": {
+        "node": "gateway-edge",
+        "side": "top",
+        "at": 69
+      },
+      "label": "HTTP names",
+      "labelAt": 0.455,
+      "waypoints": [
+        {
+          "x": 2191,
+          "y": 836
+        }
+      ]
+    },
+    {
+      "id": "tailnet-edge",
+      "kind": "flow",
+      "a": {
+        "node": "tailnet-clients",
+        "side": "bottom",
+        "at": 94
+      },
+      "b": {
+        "node": "gateway-edge",
+        "side": "top",
+        "at": 100
+      },
+      "label": "same Gateway",
+      "labelAt": 0.2959,
+      "waypoints": [
+        {
+          "x": 2206,
+          "y": 321
+        }
+      ]
+    },
+    {
+      "id": "ups-pve",
+      "kind": "power",
+      "a": {
+        "node": "ups",
+        "side": "top",
+        "at": 84
+      },
+      "b": {
+        "node": "pve",
+        "side": "left",
+        "at": 437
+      },
+      "waypoints": [
+        {
+          "x": 984,
+          "y": 1317
+        }
+      ]
+    },
+    {
+      "id": "ups-router",
+      "kind": "power",
+      "a": {
+        "node": "ups",
+        "side": "bottom",
+        "at": 12
+      },
+      "b": {
+        "node": "router",
+        "side": "left",
+        "at": 46
+      },
+      "waypoints": [
+        {
+          "x": 984,
+          "y": 398
+        }
+      ]
+    },
+    {
+      "id": "ups-switch",
+      "kind": "power",
+      "a": {
+        "node": "ups",
+        "side": "top",
+        "at": 48
+      },
+      "b": {
+        "node": "switch",
+        "side": "left",
+        "at": 54
+      },
+      "waypoints": [
+        {
+          "x": 983,
+          "y": 654
+        }
+      ]
+    },
+    {
+      "id": "ups-usb",
+      "kind": "console",
+      "a": {
+        "node": "ups",
+        "side": "right",
+        "at": 78
+      },
+      "b": {
+        "node": "truenas",
+        "side": "left",
+        "at": 236
+      },
+      "label": "USB \u00B7 NUT",
+      "labelAt": 0.1586,
+      "waypoints": [
+        {
+          "x": 1240,
+          "y": 1880
+        },
+        {
+          "x": 1254,
+          "y": 1242
+        }
+      ]
+    },
+    {
+      "id": "voidauth-apps-gated",
+      "kind": "flow",
+      "a": {
+        "node": "voidauth"
+      },
+      "b": {
+        "node": "apps-gated"
+      },
+      "waypoints": []
+    }
+  ],
+  "icons": {
+    "home-assistant": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xml:space=\u0022preserve\u0022 viewBox=\u00220 0 512 512\u0022\u003E\u003Cpath d=\u0022M512 473.3c0 17.6-14.4 32-32 32H32c-17.6 0-32-14.4-32-32v-192c0-17.6 10.2-42.2 22.6-54.6L233.4 16c12.4-12.4 32.8-12.4 45.2 0l210.8 210.8c12.4 12.4 22.6 37 22.6 54.6z\u0022 style=\u0022fill:#f2f4f9\u0022/\u003E\u003Cpath d=\u0022M489.4 226.7 278.6 16c-12.4-12.4-32.8-12.4-45.2 0L22.6 226.7C10.2 239.1 0 263.7 0 281.3v192c0 17.6 14.4 32 32 32h196.8l-86.7-86.7c-4.5 1.5-9.2 2.4-14.2 2.4-24.1 0-43.7-19.6-43.7-43.7s19.6-43.7 43.7-43.7 43.7 19.6 43.7 43.7c0 5-.9 9.7-2.4 14.2l67.5 67.5V211.8c-14.5-7.1-24.5-22-24.5-39.2 0-24.1 19.6-43.7 43.7-43.7s43.7 19.6 43.7 43.7c0 17.2-10 32.1-24.5 39.2v173.4l67.1-67.1c-1.3-4.2-2-8.6-2-13.2 0-24.1 19.6-43.7 43.7-43.7s43.7 19.6 43.7 43.7-19.6 43.7-43.7 43.7c-5.3 0-10.4-1-15.1-2.8l-93.7 93.7v65.9H480c17.6 0 32-14.4 32-32v-192c0-17.6-10.2-42.2-22.6-54.7\u0022 style=\u0022fill:#18bcf2\u0022/\u003E\u003C/svg\u003E",
+    "ups": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xmlns:xlink=\u0022http://www.w3.org/1999/xlink\u0022 fill=\u0022#fff\u0022 fill-rule=\u0022evenodd\u0022 stroke=\u0022#000\u0022 stroke-linecap=\u0022round\u0022 stroke-linejoin=\u0022round\u0022 viewBox=\u00220 0 76 81\u0022\u003E\u003Cuse xlink:href=\u0022#a\u0022 x=\u0022.5\u0022 y=\u0022.5\u0022/\u003E\u003Csymbol id=\u0022a\u0022 overflow=\u0022visible\u0022\u003E\u003Cg stroke=\u0022none\u0022\u003E\u003Cpath fill=\u0022#eceff1\u0022 d=\u0022M62.048 30.574v-1.309q.022-.129.13-.193l3.4-1.909q.108-.043.108.064v1.394q0 .064-.108.129l-3.4 1.901q-.13.051-.13-.077\u0022/\u003E\u003Cpath fill=\u0022#90a4ae\u0022 d=\u0022M50.602 41.474v38.49L0 51.32V13.427z\u0022/\u003E\u003Cpath fill=\u0022#eceff1\u0022 d=\u0022m50.602 42.07 24.096-13.725L24.096 0 0 13.427z\u0022/\u003E\u003Cpath fill=\u0022#788f9b\u0022 d=\u0022M50.602 42.666V79.32q-.301 1.088 1.205.435l21.687-12.324q1.205-.597 1.506-1.79V28.834q-.301-1.086-1.506-.49L51.506 40.876q-.904.597-.904 1.79\u0022/\u003E\u003Cpath fill=\u0022#cfd8dc\u0022 d=\u0022M51.944 43.381v33.28q-.274.988 1.094.395l19.691-11.19q1.094-.542 1.367-1.625V30.822q-.273-.986-1.367-.444L52.765 41.755q-.82.542-.82 1.626z\u0022/\u003E\u003Cpath fill=\u0022#b0bec5\u0022 d=\u0022M53.745 46.148v28.219q-.232.838.928.335l16.696-9.488q.928-.459 1.16-1.378V35.499q-.232-.836-1.16-.377L54.44 44.77q-.696.459-.696 1.378z\u0022/\u003E\u003Cpath fill=\u0022#cfd8dc\u0022 d=\u0022M63.513 57.297q3.2-1.591 3.584 2.029.256 4.227-3.412 6.027-2.818 1.031-3.287-1.631-.469-4.227 3.115-6.425\u0022/\u003E\u003Cuse xlink:href=\u0022#b\u0022 fill=\u0022#43a047\u0022/\u003E\u003Cuse xlink:href=\u0022#b\u0022 x=\u0022.414\u0022 y=\u0022.205\u0022 fill=\u0022#66bb6a\u0022/\u003E\u003Cg fill=\u0022#ff9800\u0022\u003E\u003Cuse xlink:href=\u0022#c\u0022/\u003E\u003Cuse xlink:href=\u0022#c\u0022 y=\u0022-2.349\u0022/\u003E\u003Cuse xlink:href=\u0022#c\u0022 y=\u0022-4.662\u0022/\u003E\u003C/g\u003E\u003Cg fill=\u0022#788f9b\u0022\u003E\u003Cpath d=\u0022m34.967 20.705-3.676 2.103-1.073-.613 9.391-5.371 3 1.715q1.335.764 1.305 1.647c-.03.883-.462 1.13-1.326 1.624q-1.367.782-2.846.781c-1.479-.001-1.939-.264-2.858-.79l-1.915-1.096zm1.013-.579 1.927 1.102q.86.492 1.787.486c.927-.006 1.221-.175 1.812-.512q.84-.48.886-1.031c.046-.551-.214-.706-.733-1.018l-1.988-1.137-3.689 2.11zm7.603 4.985q-.922-1.051-.883-1.792c.039-.741.366-.928 1.02-1.302q1.109-.634 2.603-.61c1.494.024 1.903.259 2.722.727q.838.48 1.12 1.068c.282.588.183.783-.015 1.172s-.558.731-1.078 1.029l-1.078-.617q.854-.489.874-1.036c.02-.547-.265-.711-.835-1.037a3.46 3.46 0 0 0-1.641-.476 2.94 2.94 0 0 0-1.565.387q-.575.329-.551.798c.024.469.252.724.708 1.237s.743.953.86 1.322.092.708-.077 1.015-.491.597-.968.87q-1.141.653-2.599.605c-1.458-.048-1.888-.294-2.748-.786q-.838-.479-1.193-1.106c-.355-.627-.271-.825-.104-1.221s.524-.75 1.07-1.063l1.078.617q-.852.488-.8 1.08c.052.592.355.767.962 1.114q.849.486 1.701.516c.852.03 1.082-.102 1.542-.365s.676-.547.649-.85-.285-.735-.774-1.295z\u0022/\u003E\u003Cuse xlink:href=\u0022#d\u0022/\u003E\u003C/g\u003E\u003Cg fill=\u0022#b0bec5\u0022\u003E\u003Cpath d=\u0022m34.967 19.899-3.676 2.103-1.072-.613 9.391-5.371 3 1.715q1.335.764 1.305 1.646c-.03.882-.462 1.13-1.326 1.624q-1.367.782-2.846.781c-1.479-.001-1.939-.264-2.858-.79l-1.915-1.096zm1.013-.579 1.927 1.102q.86.492 1.786.486c.926-.006 1.221-.175 1.812-.512q.84-.48.886-1.031c.046-.551-.214-.706-.733-1.018L39.67 17.21l-3.689 2.11zm7.603 4.984q-.922-1.051-.883-1.792c.039-.741.366-.928 1.02-1.302q1.109-.634 2.603-.61c1.494.024 1.903.259 2.722.727q.838.479 1.12 1.068c.282.589.183.783-.015 1.172s-.558.731-1.078 1.029l-1.078-.617q.854-.489.874-1.036c.02-.547-.265-.711-.835-1.037a3.46 3.46 0 0 0-1.641-.476 2.94 2.94 0 0 0-1.565.387q-.575.329-.551.798c.024.469.252.724.708 1.237s.743.953.86 1.322.092.708-.077 1.015-.491.597-.968.87q-1.141.653-2.599.605c-1.458-.048-1.888-.294-2.748-.786q-.838-.478-1.193-1.107c-.355-.629-.271-.825-.104-1.221s.524-.75 1.07-1.063l1.078.617q-.852.487-.8 1.081c.052.594.355.767.962 1.114q.849.486 1.701.516c.852.03 1.082-.102 1.542-.365s.676-.546.649-.85-.285-.735-.774-1.295z\u0022/\u003E\u003Cuse xlink:href=\u0022#d\u0022 y=\u0022-.807\u0022/\u003E\u003C/g\u003E\u003C/g\u003E\u003C/symbol\u003E\u003Cdefs\u003E\u003Cpath id=\u0022b\u0022 d=\u0022M63.557 57.674q2.977-1.48 3.334 1.887.238 3.932-3.174 5.606-2.621.96-3.057-1.517-.437-3.932 2.897-5.976\u0022/\u003E\u003Cpath id=\u0022c\u0022 d=\u0022M62.896 53.515v1.53l2.496-1.413v-1.53z\u0022/\u003E\u003Cpath id=\u0022d\u0022 d=\u0022m37.966 15.872-6.385 3.652q-1.334.756-2.897.829c-1.563.073-2.007-.142-2.895-.571l-.298-.156q-1.335-.763-1.296-1.693c.039-.93.521-1.209 1.485-1.769l6.398-3.659 1.061.607-6.359 3.637q-1.02.583-1.098 1.184c-.078.601.221.772.821 1.115q.91.52 1.955.476c1.045-.044 1.384-.239 2.063-.627l6.366-3.641z\u0022/\u003E\u003C/defs\u003E\u003C/svg\u003E",
+    "voidauth": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022UTF-8\u0022 standalone=\u0022no\u0022?\u003E\n\u003C!-- Created with Inkscape (http://www.inkscape.org/) --\u003E\n\u003Csvg version=\u00221.1\u0022 id=\u0022svg1\u0022 width=\u0022512.00006\u0022 height=\u0022512.16724\u0022 viewBox=\u00220 0 512.00007 512.16724\u0022 xml:space=\u0022preserve\u0022 xmlns:xlink=\u0022http://www.w3.org/1999/xlink\u0022 xmlns=\u0022http://www.w3.org/2000/svg\u0022 xmlns:svg=\u0022http://www.w3.org/2000/svg\u0022\u003E\u003Cdefs id=\u0022defs1\u0022\u003E\u003ClinearGradient id=\u0022linearGradient5\u0022\u003E\u003Cstop style=\u0022stop-color:#a86bc7;stop-opacity:1;\u0022 offset=\u00220\u0022 id=\u0022stop10\u0022/\u003E\u003Cstop style=\u0022stop-color:#804db2;stop-opacity:1;\u0022 offset=\u00221\u0022 id=\u0022stop5\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022linearGradient4\u0022\u003E\u003Cstop style=\u0022stop-color:#a7d9c0;stop-opacity:1;\u0022 offset=\u00220\u0022 id=\u0022stop3\u0022/\u003E\u003Cstop style=\u0022stop-color:#e7ebe0;stop-opacity:1;\u0022 offset=\u00221\u0022 id=\u0022stop4\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022linearGradient3\u0022\u003E\u003Cstop style=\u0022stop-color:#a7d9c0;stop-opacity:1;\u0022 offset=\u00220\u0022 id=\u0022stop1\u0022/\u003E\u003Cstop style=\u0022stop-color:#e7ebe0;stop-opacity:1;\u0022 offset=\u00221\u0022 id=\u0022stop2\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022linearGradient9\u0022\u003E\u003Cstop style=\u0022stop-color:#a7d9c0;stop-opacity:1;\u0022 offset=\u00220\u0022 id=\u0022stop8\u0022/\u003E\u003Cstop style=\u0022stop-color:#e7ebe0;stop-opacity:1;\u0022 offset=\u00221\u0022 id=\u0022stop9\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022linearGradient6\u0022\u003E\u003Cstop style=\u0022stop-color:#a7d9c0;stop-opacity:1;\u0022 offset=\u00220\u0022 id=\u0022stop6\u0022/\u003E\u003Cstop style=\u0022stop-color:#e7ebe0;stop-opacity:1;\u0022 offset=\u00221\u0022 id=\u0022stop7\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022linearGradient223\u0022\u003E\u003Cstop style=\u0022stop-color:#1a0f24;stop-opacity:1;\u0022 offset=\u00220.06496428\u0022 id=\u0022stop222\u0022/\u003E\u003Cstop style=\u0022stop-color:#331f47;stop-opacity:1;\u0022 offset=\u00221\u0022 id=\u0022stop223\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient xlink:href=\u0022#linearGradient6\u0022 id=\u0022linearGradient8\u0022 gradientUnits=\u0022userSpaceOnUse\u0022 x1=\u0022121.70208\u0022 y1=\u0022357.39166\u0022 x2=\u0022128.29878\u0022 y2=\u0022244.50719\u0022 gradientTransform=\u0022matrix(1.0294512,0.05448941,-0.05656717,0.99163886,12.317057,-2.5164741)\u0022/\u003E\u003ClinearGradient xlink:href=\u0022#linearGradient9\u0022 id=\u0022linearGradient10\u0022 gradientUnits=\u0022userSpaceOnUse\u0022 gradientTransform=\u0022matrix(1.0150741,0.05486608,-0.05577718,0.99849372,11.921401,-10.525471)\u0022 x1=\u0022263.73959\u0022 y1=\u0022358.97604\u0022 x2=\u0022270.53467\u0022 y2=\u0022246.17273\u0022/\u003E\u003CradialGradient xlink:href=\u0022#linearGradient223\u0022 id=\u0022radialGradient1\u0022 cx=\u0022212.95084\u0022 cy=\u0022318.8385\u0022 fx=\u0022212.95084\u0022 fy=\u0022318.8385\u0022 r=\u0022226.61182\u0022 gradientTransform=\u0022matrix(1.0807273,0.30346624,-0.26750884,0.95267302,68.009405,-49.43759)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022/\u003E\u003ClinearGradient xlink:href=\u0022#linearGradient3\u0022 id=\u0022linearGradient1\u0022 gradientUnits=\u0022userSpaceOnUse\u0022 gradientTransform=\u0022matrix(1.0970944,0.05420976,-0.0602841,0.98654946,5.0397441,-6.6222213)\u0022 x1=\u0022263.73959\u0022 y1=\u0022358.97604\u0022 x2=\u0022270.53467\u0022 y2=\u0022246.17273\u0022/\u003E\u003ClinearGradient xlink:href=\u0022#linearGradient4\u0022 id=\u0022linearGradient2\u0022 gradientUnits=\u0022userSpaceOnUse\u0022 gradientTransform=\u0022matrix(1.1126332,0.05383759,-0.06113792,0.9797766,23.014414,1.2455303)\u0022 x1=\u0022121.70208\u0022 y1=\u0022357.39166\u0022 x2=\u0022128.29878\u0022 y2=\u0022244.50719\u0022/\u003E\u003Cfilter style=\u0022color-interpolation-filters:sRGB\u0022 id=\u0022filter2\u0022 x=\u0022-0.22879543\u0022 y=\u0022-0.16356912\u0022 width=\u00221.4575909\u0022 height=\u00221.3271382\u0022\u003E\u003CfeGaussianBlur stdDeviation=\u00227.859389\u0022 id=\u0022feGaussianBlur2\u0022/\u003E\u003C/filter\u003E\u003Cfilter style=\u0022color-interpolation-filters:sRGB\u0022 id=\u0022filter3\u0022 x=\u0022-0.21601377\u0022 y=\u0022-0.17150527\u0022 width=\u00221.4320275\u0022 height=\u00221.3430105\u0022\u003E\u003CfeGaussianBlur stdDeviation=\u00228.7802336\u0022 id=\u0022feGaussianBlur3\u0022/\u003E\u003C/filter\u003E\u003ClinearGradient xlink:href=\u0022#linearGradient5\u0022 id=\u0022linearGradient11\u0022 x1=\u002246.816505\u0022 y1=\u002265.864151\u0022 x2=\u0022486.41309\u0022 y2=\u0022502.90775\u0022 gradientUnits=\u0022userSpaceOnUse\u0022/\u003E\u003C/defs\u003E\u003Cg id=\u0022layer5\u0022 transform=\u0022matrix(-1.1293165,0,0,1.1293165,557.79962,-65.785234)\u0022 style=\u0022display:inline\u0022\u003E\u003Cpath id=\u0022path23\u0022 style=\u0022display:inline;opacity:1;mix-blend-mode:normal;fill:url(#radialGradient1);stroke:url(#linearGradient11);stroke-width:21.2542;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:none;stroke-opacity:1\u0022 d=\u0022m 410.89667,72.852187 c 23.92034,4.173095 37.71329,78.220673 53.41929,136.449413 15.70601,58.22872 23.3374,83.99906 16.56258,144.40824 -2.76931,24.69321 -20.19465,59.26648 -33.41822,78.05676 -11.55811,16.42372 -44.12976,49.03539 -83.78355,59.31548 -39.65381,10.28012 -81.14717,10.77534 -122.09554,9.61936 C 199.57331,499.5156 155.74559,496.09891 119.77781,474.36435 97.862133,461.12118 79.985268,441.46814 68.232762,418.7183 56.480279,395.96845 50.808544,370.20712 51.201393,344.60394 52.475836,261.54302 90.324072,210.261 93.840473,196.44954 97.356874,182.63812 108.29145,70.705629 130.60345,68.939741 c 22.31199,-1.765888 92.84413,77.773559 92.84413,77.773559 10.336,-0.69022 51.30391,0.44672 61.63239,1.07138 2.33268,0.14105 41.7353,7.93615 44.06413,8.14287 0,0 61.72324,-86.569645 81.75257,-83.075363 z\u0022/\u003E\u003Cpath style=\u0022display:inline;opacity:1;mix-blend-mode:normal;fill:url(#linearGradient10);stroke:none;stroke-width:4.03722;filter:url(#filter3)\u0022 d=\u0022m 274.60838,245.13974 a 48.553022,61.610165 7.0541697 0 1 41.05462,66.67376 48.553022,61.610165 7.0541697 0 1 -55.43362,55.7043 48.553022,61.610165 7.0541697 0 1 -41.05268,-66.67365 48.553022,61.610165 7.0541697 0 1 49.07428,-55.89613 48.553022,61.610165 7.0541697 0 1 6.3574,0.19172 z\u0022 id=\u0022path7\u0022 transform=\u0022matrix(1.0808023,0,0,0.98803773,-7.8448389,3.7769649)\u0022/\u003E\u003Cpath style=\u0022display:inline;mix-blend-mode:normal;fill:url(#linearGradient1);stroke:none;stroke-width:4.17198\u0022 d=\u0022m 288.95243,245.98466 a 52.363224,61.004528 11.235028 0 1 44.37193,65.87619 52.363224,61.004528 11.235028 0 1 -59.91279,55.03795 52.363224,61.004528 11.235028 0 1 -44.36983,-65.87609 52.363224,61.004528 11.235028 0 1 53.03959,-55.22748 52.363224,61.004528 11.235028 0 1 6.8711,0.18943 z\u0022 id=\u0022path7-5\u0022/\u003E\u003Cpath style=\u0022display:inline;opacity:1;mix-blend-mode:normal;fill:url(#linearGradient8);stroke:none;stroke-width:4.05175;filter:url(#filter2)\u0022 d=\u0022m 123.40822,242.73617 a 41.215022,57.66339 1.0125778 0 1 41.02405,57.23451 41.215022,57.66339 1.0125778 0 1 -41.41806,58.08083 41.215022,57.66339 1.0125778 0 1 -41.023783,-57.23812 41.215022,57.66339 1.0125778 0 1 41.417793,-58.07722 z\u0022 id=\u0022path31\u0022 transform=\u0022matrix(1.0808023,0,0,0.98803773,9.7021351,3.7320829)\u0022/\u003E\u003Cpath style=\u0022display:inline;mix-blend-mode:normal;fill:url(#linearGradient2);stroke:none;stroke-width:4.187\u0022 d=\u0022m 143.082,243.5644 a 44.543571,56.975806 1.3936549 0 1 44.33888,56.54985 44.543571,56.975806 1.3936549 0 1 -44.76473,57.38606 A 44.543571,56.975806 1.3936549 0 1 98.317548,300.94688 44.543571,56.975806 1.3936549 0 1 143.082,243.5644 Z\u0022 id=\u0022path31-5\u0022/\u003E\u003C/g\u003E\u003C/svg\u003E",
+    "cloudflared": "\u003Csvg fill=\u0022#F38020\u0022 role=\u0022img\u0022 viewBox=\u00220 0 24 24\u0022 xmlns=\u0022http://www.w3.org/2000/svg\u0022\u003E\u003Ctitle\u003ECloudflare\u003C/title\u003E\u003Cpath d=\u0022M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727\u0022/\u003E\u003C/svg\u003E",
+    "cloudflare": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xml:space=\u0022preserve\u0022 viewBox=\u00220 140.2 512 231.6\u0022\u003E\u003Cpath d=\u0022m404.7 240-10.6-4.2c-49.9 112.3-248.5 44-260.5 77.5-2 22.6 108.5 4.3 187.4 8.1 24.1 1.2 36.2 19.3 25.9 49l20.1.1c23.2-72.4 97.4-35.5 100.5-59.4-5-15.8-85.1-.1-62.8-71.1\u0022 style=\u0022fill:#fff\u0022 transform=\u0022translate(0 -1)\u0022/\u003E\u003Cpath d=\u0022M352.7 357.9c3.2-10.6 2.1-21.2-3.2-27.6s-12.7-10.6-22.3-11.7l-184.8-2.1c-1.1 0-2.1-1.1-3.2-1.1-1.1-1.1-1.1-2.1 0-3.2 1.1-2.1 2.1-3.2 4.2-3.2l185.9-2.1c22.3-1.1 45.7-19.1 54.2-40.4l10.6-27.6c0-1.1 1.1-2.1 0-3.2-11.7-54.2-60.5-94.5-117.9-94.5-53.1 0-98.8 34-114.7 81.8-10.6-7.4-23.4-11.7-38.2-10.6-25.5 2.1-45.7 23.4-48.9 48.9-1.1 6.4 0 12.7 1.1 19.1-41.5 1-75.5 35-75.5 77.5 0 4.2 0 7.4 1.1 11.7 0 2.1 2.1 3.2 3.2 3.2h341c2.1 0 4.3-1.1 4.3-3.2z\u0022 style=\u0022fill:#f4811f\u0022 transform=\u0022translate(0 -1)\u0022/\u003E\u003Cpath d=\u0022M411.1 238.9h-5.3c-1.1 0-2.1 1.1-3.2 2.1l-7.4 25.5c-3.2 10.6-2.1 21.2 3.2 27.6s12.7 10.6 22.3 11.7L460 308c1.1 0 2.1 1.1 3.2 1.1 1.1 1.1 1.1 2.1 0 3.2-1.1 2.1-2.1 3.2-4.2 3.2l-40.4 2.1c-22.3 1.1-45.7 19.1-54.2 40.4l-2.1 9.6c-1.1 1.1 0 3.2 2.1 3.2h140.2c2.1 0 3.2-1.1 3.2-3.2 2.1-8.5 4.2-18.1 4.2-27.6 0-55.4-45.7-101.1-100.9-101.1\u0022 style=\u0022fill:#faad3f\u0022 transform=\u0022translate(0 -1)\u0022/\u003E\u003C/svg\u003E",
+    "arch-linux": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xml:space=\u0022preserve\u0022 viewBox=\u00220 0 512 512\u0022\u003E\u003Cpath d=\u0022M256 1.6c-22.3 55.7-36.6 90.6-62 144.7 15.9 17.5 35 36.6 65.2 57.2-33.4-12.7-55.7-27-71.6-41.3C154.2 230.6 103.4 326 1.6 512c79.5-47.7 143.1-76.3 201.9-87.5-3.2-11.1-4.8-22.3-4.8-35V388c1.6-52.5 28.6-92.2 60.4-89 31.8 1.6 57.2 46.1 55.7 98.6l-3.2 27c57.2 11.1 119.3 41.3 198.8 85.9L467.5 431c-20.7-15.9-42.9-36.6-87.5-60.4 30.2 8 52.5 17.5 70 27C313.2 144.7 302.1 111.3 256 0z\u0022 style=\u0022fill:#1793d1\u0022/\u003E\u003C/svg\u003E",
+    "tailscale-light": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xml:space=\u0022preserve\u0022 id=\u0022Layer_1\u0022 x=\u00220\u0022 y=\u00220\u0022 version=\u00221.1\u0022 viewBox=\u00220 0 512 512\u0022\u003E\u003Cstyle\u003E.st0{opacity:.2;enable-background:new}\u003C/style\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M65.6 127.7c35.3 0 63.9-28.6 63.9-63.9S100.9 0 65.6 0 1.8 28.6 1.8 63.9s28.6 63.8 63.8 63.8\u0022 class=\u0022st0\u0022/\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M65.6 318.1c35.3 0 63.9-28.6 63.9-63.9s-28.6-63.9-63.9-63.9S1.8 219 1.8 254.2s28.6 63.9 63.8 63.9\u0022/\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M65.6 512c35.3 0 63.9-28.6 63.9-63.9s-28.6-63.9-63.9-63.9-63.8 28.7-63.8 63.9S30.4 512 65.6 512\u0022 class=\u0022st0\u0022/\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M257.2 318.1c35.3 0 63.9-28.6 63.9-63.9s-28.6-63.9-63.9-63.9-63.9 28.6-63.9 63.9 28.6 63.9 63.9 63.9m0 193.9c35.3 0 63.9-28.6 63.9-63.9s-28.6-63.9-63.9-63.9-63.9 28.6-63.9 63.9 28.6 63.9 63.9 63.9\u0022/\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M257.2 127.7c35.3 0 63.9-28.6 63.9-63.9S292.5 0 257.2 0s-63.9 28.6-63.9 63.9 28.6 63.8 63.9 63.8m189.2 0c35.3 0 63.9-28.6 63.9-63.9S481.6 0 446.4 0c-35.3 0-63.9 28.6-63.9 63.9s28.6 63.8 63.9 63.8\u0022 class=\u0022st0\u0022/\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M446.4 318.1c35.3 0 63.9-28.6 63.9-63.9s-28.6-63.9-63.9-63.9-63.9 28.6-63.9 63.9 28.6 63.9 63.9 63.9\u0022/\u003E\u003Cpath fill=\u0022#f0f0f0\u0022 d=\u0022M446.4 512c35.3 0 63.9-28.6 63.9-63.9s-28.6-63.9-63.9-63.9-63.9 28.6-63.9 63.9 28.6 63.9 63.9 63.9\u0022 class=\u0022st0\u0022/\u003E\u003C/svg\u003E",
+    "cloudflare-zero-trust": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 id=\u0022Layer_1\u0022 data-name=\u0022Layer 1\u0022 viewBox=\u00220 0 427.41 387.6\u0022\u003E\u003Cdefs\u003E\u003CclipPath id=\u0022clip-path\u0022\u003E\u003Cpath d=\u0022m317.76 316.83-3.31-1.65C311 313.43 229 271.48 229 186.52v-65.61l6.35-.9c48.27-6.9 76.61-38 76.88-38.26l5.52-6.17 5.54 6.17c.27.3 28.61 31.36 76.88 38.26l6.35.9v65.61c0 85-82 126.91-85.45 128.66Z\u0022 style=\u0022fill:none\u0022/\u003E\u003C/clipPath\u003E\u003Cstyle\u003E.cls-2,.cls-9{fill:none}.cls-10,.cls-2{stroke:#ff5912}.cls-10,.cls-2,.cls-9{stroke-miterlimit:10;stroke-width:1.5px}.cls-9{stroke:#fa1}.cls-10{fill:#fff}.cls-15{fill:#0055dc}\u003C/style\u003E\u003C/defs\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u0022170.46\u0022 class=\u0022cls-2\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u0022156.23\u0022 style=\u0022fill:none;stroke-miterlimit:10;stroke-width:1.5px;stroke:#ff6412\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u0022141.99\u0022 style=\u0022fill:none;stroke-miterlimit:10;stroke-width:1.5px;stroke:#ff7012\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u0022127.76\u0022 style=\u0022fill:none;stroke-miterlimit:10;stroke-width:1.5px;stroke:#ff7c12\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u0022113.53\u0022 style=\u0022fill:none;stroke-miterlimit:10;stroke-width:1.5px;stroke:#ff8712\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u002299.3\u0022 style=\u0022fill:none;stroke-miterlimit:10;stroke-width:1.5px;stroke:#ff9312\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u002285.06\u0022 style=\u0022fill:none;stroke-miterlimit:10;stroke-width:1.5px;stroke:#ff9f11\u0022/\u003E\u003Ccircle cx=\u0022193.6\u0022 cy=\u0022193.8\u0022 r=\u002270.83\u0022 class=\u0022cls-9\u0022/\u003E\u003Ccircle cx=\u0022193.57\u0022 cy=\u002237.36\u0022 r=\u002236.61\u0022 class=\u0022cls-10\u0022/\u003E\u003Ccircle cx=\u002281.98\u0022 cy=\u002284.17\u0022 r=\u002236.61\u0022 class=\u0022cls-10\u0022/\u003E\u003Ccircle cx=\u002237.36\u0022 cy=\u0022194.23\u0022 r=\u002236.61\u0022 class=\u0022cls-10\u0022/\u003E\u003Ccircle cx=\u002283.09\u0022 cy=\u0022304.29\u0022 r=\u002236.61\u0022 class=\u0022cls-10\u0022/\u003E\u003Ccircle cx=\u0022193.57\u0022 cy=\u0022350.24\u0022 r=\u002236.61\u0022 class=\u0022cls-10\u0022/\u003E\u003Cpath d=\u0022M305.45 333.18c-3.95-2-96.59-49.42-96.59-146.66v-83.07l23.64-3.38c39.42-5.63 63.67-30.64 64.83-31.86l20.38-22.83 20.56 22.93c.11.11 24.55 26 64.75 31.76l23.64 3.38v83.07c0 97.26-92.64 144.69-96.59 146.66l-12.31 6.16Z\u0022 style=\u0022stroke-miterlimit:10;stroke-width:1.5px;fill:#bcecf7;stroke:#0050e5\u0022/\u003E\u003Cpath d=\u0022m317.76 316.83-3.31-1.65C311 313.43 229 271.48 229 186.52v-65.61l6.35-.9c48.27-6.9 76.61-38 76.88-38.26l5.52-6.17 5.54 6.17c.27.3 28.61 31.36 76.88 38.26l6.35.9v65.61c0 85-82 126.91-85.45 128.66Z\u0022 style=\u0022fill:#fff\u0022/\u003E\u003Cg style=\u0022clip-path:url(#clip-path)\u0022\u003E\u003Cpath d=\u0022M317.75 75.58v247.75\u0022 class=\u0022cls-2\u0022/\u003E\u003Cpath d=\u0022M226.99 197.82h184.17\u0022 class=\u0022cls-9\u0022/\u003E\u003C/g\u003E\u003Cpath d=\u0022M270.09 172.49a53.23 53.23 0 1 1 0 47.43\u0022 class=\u0022cls-10\u0022/\u003E\u003Cpath d=\u0022m310.64 213.52 6.39 6.4 23.72-23.72-23.72-23.71-6.39 6.4 12.79 12.79H165.57v9.05h157.86z\u0022 style=\u0022fill:#ff7b00\u0022/\u003E\u003Cpath d=\u0022m205.16 23 1.61-2.53c-7.28-4.68-19.2-4.68-26.57 0l1.58 2.53c6.5-4.08 16.97-4.08 23.38 0\u0022 class=\u0022cls-15\u0022/\u003E\u003Cpath d=\u0022M193.42 21.49a23 23 0 0 0-18.75 10l2.53 1.61A20 20 0 0 1 210 33l2.55-1.56a23 23 0 0 0-19.13-9.95\u0022 class=\u0022cls-15\u0022/\u003E\u003Cpath d=\u0022M193.43 26.12a16.33 16.33 0 0 0-14.06 7.25 18.9 18.9 0 0 0-1.6 17.47l2.78-1.14a15.87 15.87 0 0 1 1.31-14.7 13.47 13.47 0 0 1 11.57-5.91A12.87 12.87 0 0 1 206.87 41c.24 3.87-2 4.33-2.4 4.37h-.24a4.53 4.53 0 0 1-3.24-.51 4.33 4.33 0 0 1-1.56-3.22 6.17 6.17 0 0 0-6.52-5.84c-3 .18-6.34 2.65-6.34 7.66 0 7.22 6.63 13 12.75 14.25l.6-2.94c-4.33-.85-10.35-5.24-10.35-11.31 0-3.08 1.76-4.56 3.51-4.66a3.2 3.2 0 0 1 3.38 3.2 7.09 7.09 0 0 0 2.85 5.37 7.48 7.48 0 0 0 5.52.95c1.95-.22 5.37-2 5-7.5-.21-4.11-3.65-14.7-16.4-14.7\u0022 class=\u0022cls-15\u0022/\u003E\u003Cpath d=\u0022M185.06 39.93c1.22-3.87 4.05-6.17 7.62-6.17 8.39 0 9 7.23 9 9.44h3c0-5.74-3.15-12.44-12-12.44-4.89 0-8.9 3.18-10.5 8.25a15.92 15.92 0 0 0 6.19 17.68l1.69-2.48a12.91 12.91 0 0 1-5-14.28\u0022 class=\u0022cls-15\u0022/\u003E\u003Cpath d=\u0022M197 48.15a8.25 8.25 0 0 1-1.89-2.87 8.1 8.1 0 0 1-.55-3.38h-3a11.3 11.3 0 0 0 .8 4.56 11.5 11.5 0 0 0 2.57 3.85 13.84 13.84 0 0 0 9.57 3.48h.81l-.14-3a11.08 11.08 0 0 1-8.17-2.64M97 92.8V74.05l-1.5-1.5h-27l-1.5 1.5V92.8h-4.5l1.5 3h36l1.5-3Zm-27 0V75.55h24V92.8Zm138.48 263.88 6.46-6.44-6.44-6.44-2.12 2.12 2.79 2.82h-10.23a7.9 7.9 0 0 0-1.32-3.12l7.1-7.38.07 4 3-.05-.17-9.09-9.1.17v3l4-.07-7.12 7.36a8 8 0 0 0-3.66-1.27 7.84 7.84 0 0 0-3.83.61 7.9 7.9 0 0 0-3.1 2.34 8.1 8.1 0 0 0-1.63 3.52h-1.75a4.74 4.74 0 0 0-8.13-1.58 4.75 4.75 0 1 0 8.13 4.58h1.75a8 8 0 0 0 12.22 5.2l7.1 7.36-4-.07-.05 3 9.11.18.16-9.11-3-.05-.05 4-7.1-7.38a7.9 7.9 0 0 0 1.32-3.12h10.23l-2.82 2.82ZM177 352a1.64 1.64 0 0 1-1-.29 1.76 1.76 0 0 1-.76-1.8 1.76 1.76 0 0 1 1.37-1.38 1.7 1.7 0 0 1 1 .1 1.7 1.7 0 0 1 .79.64 1.76 1.76 0 0 1-.21 2.22 1.76 1.76 0 0 1-1.19.51m9.1-1.75a5.06 5.06 0 0 1 .85-2.79 5 5 0 0 1 5.14-2.13 5.1 5.1 0 0 1 2.57 1.38 5 5 0 0 1 1.08 5.46 5 5 0 0 1-9.64-1.92M50.53 187H47v-6.6a9.59 9.59 0 0 0-19.18 0v6.6h-3.63l-1.5 1.5v19.79l1.5 1.5h26.34l1.5-1.5v-19.8Zm-19.76-6.6a6.59 6.59 0 1 1 13.18 0v6.6H30.77ZM49 206.78H25.69V190H49Z\u0022 class=\u0022cls-15\u0022/\u003E\u003Cpath d=\u0022M37.36 193.13a2.93 2.93 0 0 0-1.8.62 2.88 2.88 0 0 0-1 1.61 3 3 0 0 0 .2 1.9 2.9 2.9 0 0 0 1.34 1.36v4.71h2.58v-4.71a2.83 2.83 0 0 0 1.32-1.36 2.9 2.9 0 0 0-.82-3.51 2.93 2.93 0 0 0-1.82-.62M104.48 299a7.4 7.4 0 0 0-4.79-1.71 12 12 0 0 0-20.18-6.68h-.26a11.93 11.93 0 0 0-11 7.29 8.56 8.56 0 0 0-5.88 2 9.2 9.2 0 0 0-3.26 6.91 8.93 8.93 0 0 0 8.89 8.93h23a7.53 7.53 0 0 0 6.29-3.39h2.32a7.58 7.58 0 0 0 7.29-9.47 7.6 7.6 0 0 0-2.42-3.88M91 312.74H68a5.92 5.92 0 0 1-5.9-5.91 6.12 6.12 0 0 1 2.19-4.61 5.5 5.5 0 0 1 3.59-1.32 7 7 0 0 1 1.1.1l1.3.22.4-1.26a9 9 0 0 1 9.79-6.26 9 9 0 0 1 7.77 8.65v1.71l1.69-.27a4.8 4.8 0 0 1 2.09 0 4.85 4.85 0 0 1 1.87.9 4.6 4.6 0 0 1 1.16 1.59 4.7 4.7 0 0 1 .4 1.92 4.54 4.54 0 0 1-4.45 4.54m8.6-3.39h-1.21a7.5 7.5 0 0 0-.36-3.79 7.65 7.65 0 0 0-2.15-3.14 7.34 7.34 0 0 0-4.79-1.71 11.89 11.89 0 0 0-7.62-9.33 9 9 0 0 1 12.08 3.21 9 9 0 0 1 1.29 4.41v1.71l1.7-.27a4.7 4.7 0 0 1 2.08 0 4.2 4.2 0 0 1 3 2.49 4.7 4.7 0 0 1 .39 1.92 4.52 4.52 0 0 1-4.53 4.53Z\u0022 class=\u0022cls-15\u0022/\u003E\u003C/svg\u003E",
+    "proxmox": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xml:space=\u0022preserve\u0022 viewBox=\u00220 34 512 444\u0022\u003E\u003Cpath d=\u0022M137.9 34.1c-10.5 0-19.7 1.9-28.5 5.7-8.6 3.8-16.2 8.9-22.9 15.6l170 186.4L426.1 55.3c-6.7-6.7-14.3-11.8-23.4-15.6-8.3-3.8-18-5.7-28-5.7-10.5 0-20.5 2.2-29.4 6.2-9.2 4-16.7 10-23.7 17l-65.2 72.2-66-72.2c-6.7-7-14.3-12.9-23.7-17-8.3-4-18.3-6.1-28.8-6.1M256.4 270l-170 186.7c6.7 6.5 14.3 11.8 22.9 15.6 8.9 3.8 18.1 5.7 28 5.7 11 0 20.5-2.4 29.4-6.2 9.4-4.3 17.5-10 24.2-17l65.5-72.2 65.4 72.2c6.7 7 14.3 12.7 23.4 17 8.9 3.8 18.6 6.2 29.4 6.2 10 0 19.7-1.9 28-5.7 9.2-3.8 16.7-9.2 23.4-15.6z\u0022 style=\u0022fill-rule:evenodd;clip-rule:evenodd\u0022/\u003E\u003Cpath d=\u0022M56 90.1c-10.8.3-21.3 2.4-30.7 6.5-9.7 4-18 9.7-25.3 16.7L129.8 256 0 398.5c7.3 7.3 15.6 12.9 25.3 17.2 9.4 4.3 19.9 6.2 30.7 6.7 11.6-.5 22.4-2.4 32.3-7.3q15-6.9 25.8-18.6l128-140.5-127.9-140.3c-7.8-7.5-16.2-13.7-26.1-18.6-10-4.6-20.5-6.7-32.1-7m399.7 0c-11.6.3-21.8 2.4-31.8 7-10 4.8-18.6 11-26.1 18.6L270.4 256l127.4 140.6q11.25 11.7 26.1 18.6c10 4.8 20.2 6.7 31.8 7.3 11.6-.5 21.5-2.4 31-6.7 10.2-4.3 18-10 25.3-17.2L382.5 256 512 113.3c-7.3-7-15.1-12.7-25.3-16.7-9.4-4.1-19.4-6.2-31-6.5\u0022 style=\u0022fill-rule:evenodd;clip-rule:evenodd;fill:#e57000\u0022/\u003E\u003C/svg\u003E",
+    "router": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xmlns:xlink=\u0022http://www.w3.org/1999/xlink\u0022 width=\u0022350\u0022 height=\u0022400\u0022\u003E\u003Cdefs\u003E\u003ClinearGradient id=\u0022q\u0022 x1=\u002239.51\u0022 x2=\u002239.51\u0022 y1=\u002235.482\u0022 y2=\u002236.404\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u0022.091\u0022 stop-color=\u0022#e8f7d6\u0022/\u003E\u003Cstop offset=\u0022.227\u0022 stop-color=\u0022#c8ed9e\u0022/\u003E\u003Cstop offset=\u0022.365\u0022 stop-color=\u0022#ade46d\u0022/\u003E\u003Cstop offset=\u0022.5\u0022 stop-color=\u0022#97dc46\u0022/\u003E\u003Cstop offset=\u0022.633\u0022 stop-color=\u0022#85d627\u0022/\u003E\u003Cstop offset=\u0022.762\u0022 stop-color=\u0022#79d212\u0022/\u003E\u003Cstop offset=\u0022.886\u0022 stop-color=\u0022#72d004\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#6fcf00\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022o\u0022 x1=\u002239.487\u0022 x2=\u002239.54\u0022 y1=\u002236.679\u0022 y2=\u002235.269\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#3c3\u0022/\u003E\u003Cstop offset=\u0022.358\u0022 stop-color=\u0022#1bb433\u0022/\u003E\u003Cstop offset=\u0022.74\u0022 stop-color=\u0022#07a033\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#093\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022n\u0022 x1=\u0022-323.35\u0022 x2=\u0022-323.35\u0022 y1=\u002237.987\u0022 y2=\u002236.076\u0022 gradientTransform=\u0022matrix(-7.5382 0 0 5.6536 -2147.6 147.19)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#9f6\u0022/\u003E\u003Cstop offset=\u0022.236\u0022 stop-color=\u0022#68de56\u0022/\u003E\u003Cstop offset=\u0022.478\u0022 stop-color=\u0022#3bc147\u0022/\u003E\u003Cstop offset=\u0022.695\u0022 stop-color=\u0022#1bab3c\u0022/\u003E\u003Cstop offset=\u0022.877\u0022 stop-color=\u0022#079e35\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#093\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022m\u0022 x1=\u002239.51\u0022 x2=\u002239.51\u0022 y1=\u002237.225\u0022 y2=\u002235.381\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#b6b6b6\u0022/\u003E\u003Cstop offset=\u0022.367\u0022 stop-color=\u0022#9d9d9d\u0022/\u003E\u003Cstop offset=\u0022.743\u0022 stop-color=\u0022#898989\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#828282\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022l\u0022 x1=\u002239.51\u0022 x2=\u002239.51\u0022 y1=\u002237.324\u0022 y2=\u002235.181\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#b6b6b6\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022k\u0022 x1=\u0022291.55\u0022 x2=\u0022291.55\u0022 y1=\u0022862.34\u0022 y2=\u0022864.61\u0022 gradientTransform=\u0022matrix(0 -6.91 -7.3395 0 6535.8 2380.6)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#cecedb\u0022/\u003E\u003Cstop offset=\u0022.191\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u0022.483\u0022 stop-color=\u0022#cecedb\u0022/\u003E\u003Cstop offset=\u0022.753\u0022 stop-color=\u0022#b3b3c6\u0022/\u003E\u003Cstop offset=\u0022.994\u0022 stop-color=\u0022#828282\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022j\u0022 x1=\u002224\u0022 x2=\u002224\u0022 y1=\u002238.25\u0022 y2=\u002227.376\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#ccc\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022i\u0022 x1=\u002224\u0022 x2=\u002224\u0022 y1=\u002228.283\u0022 y2=\u002238.753\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#ccc\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022g\u0022 x1=\u00224.393\u0022 x2=\u002243.607\u0022 y1=\u002228.4\u0022 y2=\u002228.4\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#ccc\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022d\u0022 x1=\u00224.393\u0022 x2=\u002243.607\u0022 y1=\u002228.4\u0022 y2=\u002228.4\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#9a9ab1\u0022/\u003E\u003Cstop offset=\u0022.258\u0022 stop-color=\u0022#7d7d99\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#585868\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022c\u0022 x1=\u002241.872\u0022 x2=\u00225.738\u0022 y1=\u00229.407\u0022 y2=\u002229.21\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u0022.071\u0022 stop-color=\u0022#f5f5f7\u0022/\u003E\u003Cstop offset=\u0022.312\u0022 stop-color=\u0022#d7d7e1\u0022/\u003E\u003Cstop offset=\u0022.55\u0022 stop-color=\u0022#c2c2d2\u0022/\u003E\u003Cstop offset=\u0022.782\u0022 stop-color=\u0022#b5b5c8\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#b1b1c5\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022b\u0022 x1=\u002224\u0022 x2=\u002224\u0022 y1=\u002241.438\u0022 y2=\u00226.562\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#cecedb\u0022/\u003E\u003Cstop offset=\u0022.584\u0022 stop-color=\u0022#b1b1c5\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#9a9ab1\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022a\u0022 x1=\u002224\u0022 x2=\u002224\u0022 y1=\u002239.073\u0022 y2=\u00228.931\u0022 gradientTransform=\u0022translate(-8.03 84.71)scale(7.5382)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#7d7d99\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#585868\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022r\u0022 x1=\u002232.812\u0022 x2=\u002232.812\u0022 y1=\u002221\u0022 y2=\u002226.205\u0022 gradientTransform=\u0022matrix(2.5512 0 0 2.5486 -11.58 273.17)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#2e3436\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#555753\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022w\u0022 x1=\u002239.51\u0022 x2=\u002239.51\u0022 y1=\u002235.482\u0022 y2=\u002236.404\u0022 gradientTransform=\u0022matrix(3.7949 0 0 6.7546 -86.26 110.52)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u0022.091\u0022 stop-color=\u0022#e8f7d6\u0022/\u003E\u003Cstop offset=\u0022.227\u0022 stop-color=\u0022#c8ed9e\u0022/\u003E\u003Cstop offset=\u0022.365\u0022 stop-color=\u0022#ade46d\u0022/\u003E\u003Cstop offset=\u0022.5\u0022 stop-color=\u0022#97dc46\u0022/\u003E\u003Cstop offset=\u0022.633\u0022 stop-color=\u0022#85d627\u0022/\u003E\u003Cstop offset=\u0022.762\u0022 stop-color=\u0022#79d212\u0022/\u003E\u003Cstop offset=\u0022.886\u0022 stop-color=\u0022#72d004\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#6fcf00\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022v\u0022 x1=\u002239.487\u0022 x2=\u002239.54\u0022 y1=\u002236.679\u0022 y2=\u002235.269\u0022 gradientTransform=\u0022matrix(3.7949 0 0 6.7546 -86.26 110.52)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#3c3\u0022/\u003E\u003Cstop offset=\u0022.358\u0022 stop-color=\u0022#1bb433\u0022/\u003E\u003Cstop offset=\u0022.74\u0022 stop-color=\u0022#07a033\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#093\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022u\u0022 x1=\u0022-323.35\u0022 x2=\u0022-323.35\u0022 y1=\u002237.987\u0022 y2=\u002236.076\u0022 gradientTransform=\u0022matrix(-3.7949 0 0 5.066 -1163.4 166.5)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#9f6\u0022/\u003E\u003Cstop offset=\u0022.236\u0022 stop-color=\u0022#68de56\u0022/\u003E\u003Cstop offset=\u0022.478\u0022 stop-color=\u0022#3bc147\u0022/\u003E\u003Cstop offset=\u0022.695\u0022 stop-color=\u0022#1bab3c\u0022/\u003E\u003Cstop offset=\u0022.877\u0022 stop-color=\u0022#079e35\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#093\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022t\u0022 x1=\u002239.51\u0022 x2=\u002239.51\u0022 y1=\u002237.225\u0022 y2=\u002235.381\u0022 gradientTransform=\u0022matrix(3.7949 0 0 6.7546 -86.26 110.52)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#b6b6b6\u0022/\u003E\u003Cstop offset=\u0022.367\u0022 stop-color=\u0022#9d9d9d\u0022/\u003E\u003Cstop offset=\u0022.743\u0022 stop-color=\u0022#898989\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#828282\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient id=\u0022s\u0022 x1=\u002239.51\u0022 x2=\u002239.51\u0022 y1=\u002237.324\u0022 y2=\u002235.181\u0022 gradientTransform=\u0022matrix(3.7949 0 0 6.7546 -86.26 110.52)\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u0022.006\u0022 stop-color=\u0022#fff\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#b6b6b6\u0022/\u003E\u003C/linearGradient\u003E\u003C/defs\u003E\u003Cpath fill=\u0022#707e7e\u0022 fill-rule=\u0022evenodd\u0022 stroke=\u0022#4d4d4d\u0022 stroke-linejoin=\u0022round\u0022 stroke-width=\u00225\u0022 d=\u0022M125.25 14.71 72.614 172.1l26.548 7.888 41.844-160.59s-4.369-8.63-6.732-9.333-9.024 4.651-9.024 4.651z\u0022/\u003E\u003Cpath d=\u0022M70.29 152.55c-11.239 0-20.481 8.435-21.506 19.622l.226-1.274-.663 3.686.233-1.296-.67 3.678.225-1.274-.663 3.664.226-1.274-.67 3.678.225-1.274-.67 3.672.226-1.26-.664 3.65.226-1.275-.67 3.656.226-1.244-.664 3.634.22-1.237-.664 3.649.226-1.259-.663 3.64.218-1.235-.663 3.625.218-1.22-.656 3.618.226-1.244-.663 3.626.218-1.229-.656 3.626.211-1.221-.655 3.633.218-1.214-.656 3.611.211-1.206-.656 3.596.219-1.214-.656 3.611.218-1.206-.656 3.596.211-1.191-.655 3.595.21-1.206s-.648 3.58-.648 3.588c0-.006.211-1.183.211-1.183l-.648 3.596.211-1.191-.648 3.565.211-1.176s-.648 3.58-.648 3.588c0-.006.21-1.183.21-1.183l-.647 3.588.21-1.183-.648 3.573.204-1.176-.656 3.55.203-1.153-.64 3.558.202-1.176-.64 3.558.203-1.153-.64 3.55.202-1.153-.648 3.558.203-1.154-.64 3.543.203-1.138-.64 3.543.202-1.146-.64 3.543.203-1.146-.64 3.543.202-1.138-.64 3.528.196-1.13-.641 3.52.196-1.124-.64 3.52.195-1.115-.633 3.52.196-1.123-.633 3.528.196-1.123-.634 3.512.196-1.123-.633 3.505.196-1.1-.633 3.505.196-1.108-.633 3.498.196-1.101-.64 3.513.195-1.1-.633 3.49.196-1.109-.64 3.52.195-1.1-.633 3.49.188-1.093-.626 3.49.189-1.093s-.626 3.46-.626 3.468c0-.006.188-1.078.188-1.078l-.633 3.49.188-1.093-.656 3.453.188-1.093-.633 3.482.188-1.07-.625 3.46.188-1.078-.626 3.475.188-1.078-.625 3.46.188-1.063-.626 3.445.18-1.055-.625 3.475.181-1.063-.625 3.445.18-1.056-.61 3.445.18-1.04a25 25 0 0 0-.753 5.993v44.483c0 13.644 11.096 24.733 24.733 24.733h261.17c13.644 0 24.733-11.096 24.733-24.733v-44.483c0-1.983-.256-4.003-.769-6.016l.188 1.078-.618-3.444.181 1.055-.633-3.46.188 1.055-.633-3.467.188 1.078-.626-3.438.181 1.055-.633-3.475.188 1.1-.618-3.467c.18 1.07-.445-2.397-.445-2.397v-.006l.181 1.056-.633-3.46.188 1.1-.625-3.482.188 1.078-.633-3.49.188 1.085-.633-3.475.188 1.1-.626-3.475.181 1.086-.626-3.49.181 1.07-.625-3.468.188 1.093-.633-3.482.188 1.093-.641-3.513.196 1.108-.633-3.498.188 1.116-.633-3.52.196 1.115-.641-3.52.196 1.108-.633-3.498.188 1.131-.648-3.566.203 1.169-.633-3.528.188 1.093-.626-3.483.188 1.093-.64-3.505.195 1.13-.64-3.527.196 1.13-.641-3.535.203 1.146-.656-3.565.211 1.168-.64-3.543.196 1.116s-.641-3.513-.641-3.52l.196 1.138-.64-3.543.195 1.138-.648-3.55.203 1.168-.648-3.58.21 1.198-.647-3.58.203 1.168-.648-3.566.203 1.184-.648-3.596.203 1.199-.641-3.58.203 1.152-.656-3.573.212 1.176-.664-3.595.218 1.25-.648-3.617.203 1.183-.655-3.596.218 1.214-.52-3.588.21 1.198-.655-3.595.21 1.19-.655-3.603c0 .006.211 1.2.211 1.2l-.656-3.604.219 1.251-.664-3.633.218 1.213-.655-3.61.21 1.213-.663-3.61.219 1.236-.664-3.641.219 1.236-.656-3.618.218 1.228-.663-3.626.218 1.237-.67-3.649.225 1.26-.656-3.634.212 1.221-.664-3.626c0 .006.226 1.251.226 1.251l-.678-3.67.233 1.288-.663-3.656.219 1.26s-.664-3.664-.671-3.672c.006.006.226 1.266.226 1.266s-.663-3.648-.663-3.663c0 .018.218 1.259.218 1.259l-.663-3.649.226 1.274-.671-3.686.226 1.29-.678-3.695.233 1.29c-.965-11.21-10.207-19.645-21.454-19.645z\u0022 opacity=\u0022.2\u0022/\u003E\u003Cpath d=\u0022M68.87 149.73c-11.239 0-20.481 8.435-21.506 19.622l.226-1.274-.663 3.679.233-1.297-.67 3.679.225-1.274-.67 3.663.226-1.274-.664 3.686.226-1.274-.67 3.671.226-1.259-.664 3.649.226-1.274-.67 3.656.226-1.244-.664 3.634.219-1.237-.656 3.641.226-1.259-.663 3.641.218-1.236-.663 3.626.218-1.221-.656 3.618.226-1.244-.663 3.626.218-1.229-.656 3.626.211-1.221-.655 3.61.218-1.213-.656 3.61.211-1.205-.656 3.595.219-1.213-.656 3.61.218-1.205-.656 3.595.211-1.19-.655 3.595.21-1.206s-.648 3.58-.648 3.588c0-.006.211-1.183.211-1.183l-.648 3.595.211-1.19-.648 3.565.211-1.176s-.648 3.58-.648 3.588c0-.006.21-1.183.21-1.183l-.648 3.588.212-1.184-.649 3.573.204-1.176-.641 3.558.203-1.153-.64 3.558.202-1.176-.64 3.558.203-1.153-.64 3.55.202-1.153-.648 3.558.203-1.153-.64 3.543.203-1.139-.64 3.543.202-1.146-.64 3.543.203-1.146-.64 3.543.202-1.138-.64 3.528.196-1.13-.679 3.527.196-1.123-.633 3.52.196-1.115-.633 3.52.196-1.123-.633 3.528.196-1.124-.634 3.513.196-1.123-.633 3.505.196-1.1-.633 3.505.196-1.108-.648 3.49.196-1.1-.641 3.512.196-1.1-.633 3.482.196-1.108-.641 3.52.196-1.1-.633 3.49.188-1.093-.626 3.49.188-1.093s-.625 3.46-.625 3.468c0-.006.188-1.078.188-1.078l-.633 3.49.188-1.093-.626 3.483.188-1.093-.633 3.482.188-1.07-.626 3.46.189-1.078-.626 3.482.188-1.078-.626 3.468.189-1.063-.626 3.445.18-1.055-.625 3.46.181-1.063-.626 3.445.181-1.056L20.95 313l.18-1.04a25 25 0 0 0-.753 5.992v44.483c0 13.644 11.096 24.733 24.733 24.733h261.17c13.644 0 24.733-11.096 24.733-24.733v-44.483c0-1.982-.257-4.002-.77-6.015l.19 1.078-.62-3.445.182 1.055-.633-3.46.188 1.056-.633-3.468.188 1.078-.626-3.437.181 1.055-.633-3.475.188 1.1-.618-3.467c.18 1.07-.445-2.397-.445-2.397v-.006l.18 1.055-.633-3.46.189 1.1-.626-3.482.188 1.078-.633-3.49.188 1.085-.633-3.475.188 1.1-.626-3.474.181 1.085-.625-3.49.18 1.07-.625-3.467.188 1.093-.633-3.483.188 1.093-.64-3.512.195 1.108-.633-3.498.188 1.116-.633-3.52.196 1.115-.64-3.52.195 1.108-.633-3.498.188 1.13-.648-3.565.203 1.168-.633-3.528.188 1.093-.626-3.482.188 1.093-.64-3.505.196 1.13-.641-3.528.196 1.131-.64-3.535.203 1.146-.55-3.574.21 1.169-.64-3.543.196 1.116s-.64-3.513-.64-3.52l.195 1.138-.64-3.543.195 1.138-.648-3.55.203 1.168-.648-3.58.211 1.198-.633-3.566.203 1.169-.648-3.566.203 1.184-.648-3.596.203 1.198-.64-3.58.202 1.153-.655-3.573.21 1.176-.663-3.596.219 1.252-.649-3.619.204 1.184-.656-3.596.218 1.214-.656-3.596.211 1.199-.656-3.596.212 1.191-.656-3.603c0 .006.21 1.198.21 1.198l-.655-3.603.218 1.251-.663-3.633.218 1.214-.656-3.611.211 1.213-.663-3.61.218 1.236-.663-3.64.218 1.235-.655-3.618.218 1.229-.663-3.626.218 1.236-.671-3.648.226 1.259-.656-3.634.211 1.221-.663-3.625c0 .006.226 1.251.226 1.251l-.678-3.671.233 1.289-.663-3.656.218 1.259s-.663-3.664-.67-3.671c.005.006.225 1.266.225 1.266s-.663-3.648-.663-3.664c0 .013.218 1.26.218 1.26l-.663-3.65.226 1.275-.67-3.686.225 1.289-.678-3.694.233 1.289c-1.025-11.187-10.267-19.622-21.514-19.622H68.86z\u0022 opacity=\u0022.2\u0022/\u003E\u003Cpath fill=\u0022url(#a)\u0022 d=\u0022M66.04 146.9c-11.239 0-20.481 8.435-21.506 19.622l.226-1.274-.663 3.686.233-1.304-.67 3.679.225-1.274-.663 3.663.226-1.274-.67 3.686.225-1.274-.67 3.671.226-1.258-.664 3.648.226-1.274-.67 3.656.226-1.244-.664 3.634.219-1.237-.656 3.641.226-1.259-.663 3.649.218-1.236-.663 3.625.218-1.22-.656 3.618.226-1.244-.663 3.626.218-1.23-.656 3.627.211-1.222-.655 3.611.218-1.213-.656 3.633.211-1.206-.656 3.596.219-1.214-.656 3.61.218-1.205-.656 3.595.211-1.19-.655 3.595.21-1.206s-.648 3.58-.648 3.588c0-.006.211-1.183.211-1.183l-.648 3.595.211-1.19-.648 3.565.211-1.176s-.648 3.58-.648 3.588c0-.006.21-1.183.21-1.183l-.648 3.588.212-1.184-.649 3.574.204-1.176-.641 3.558.203-1.154-.64 3.558.202-1.176-.64 3.558.203-1.153-.64 3.55.202-1.153-.648 3.558.203-1.153-.64 3.543.203-1.139-.64 3.543.202-1.145-.64 3.542.203-1.145-.64 3.543.202-1.139-.64 3.528.196-1.13-.641 3.52.196-1.123-.64 3.52.195-1.116-.633 3.52.196-1.123-.633 3.528.196-1.123-.671 3.49.196-1.123-.633 3.505.196-1.1-.634 3.505.196-1.108-.633 3.497.196-1.1-.64 3.505.195-1.1-.633 3.49.196-1.108-.64 3.52.195-1.1-.633 3.49.188-1.094-.625 3.49.188-1.092s-.626 3.46-.626 3.467c0-.006.188-1.078.188-1.078l-.633 3.49.188-1.093-.625 3.483.188-1.093-.633 3.483.188-1.07-.626 3.46.188-1.079-.625 3.475.188-1.078-.626 3.46.188-1.063-.626 3.445.181-1.055-.625 3.46.18-1.063-.625 3.46.18-1.055-.625 3.437.181-1.04a25 25 0 0 0-.754 5.993v44.483c0 13.644 11.096 24.733 24.733 24.733h261.17c13.644 0 24.733-11.096 24.733-24.733v-44.483c0-1.983-.256-4.003-.769-6.016l.189 1.078-.619-3.445.181 1.056-.633-3.46.188 1.055-.633-3.468.188 1.078-.625-3.437.18 1.055-.633-3.475.188 1.1-.618-3.467c.181 1.07-.445-2.397-.445-2.397v-.006l.181 1.055-.633-3.46.188 1.101-.626-3.483.189 1.078-.634-3.49.189 1.086-.634-3.475.189 1.1-.626-3.475.18 1.086-.625-3.49.181 1.07-.626-3.468.188 1.093-.633-3.482.188 1.093-.64-3.506.196 1.109-.634-3.498.189 1.115-.634-3.52.196 1.116-.64-3.52.196 1.107-.634-3.497.189 1.13-.649-3.565.204 1.168-.634-3.528.189 1.093-.626-3.482.188 1.093-.64-3.505.195 1.13-.64-3.527.196 1.13-.641-3.535.203 1.146-.656-3.566.211 1.168-.64-3.542.195 1.115s-.64-3.513-.64-3.52c0 .006.196 1.138.196 1.138l-.641-3.543.196 1.139-.648-3.55.203 1.167-.648-3.58.21 1.198-.648-3.58.204 1.168-.649-3.565.204 1.183-.649-3.596.204 1.2-.52-3.582.203 1.154-.656-3.573.211 1.176-.663-3.596.218 1.251-.648-3.618.203 1.183-.656-3.595.219 1.213-.656-3.595.21 1.198-.655-3.595.211 1.19-.656-3.603c0 .006.211 1.199.211 1.199l-.655-3.603.218 1.251-.664-3.633.22 1.213-.656-3.61.21 1.213-.663-3.61.219 1.236-.664-3.641.219 1.236-.656-3.618.218 1.228-.663-3.625.218 1.236-.671-3.649.226 1.26-.656-3.634.211 1.221-.663-3.626c0 .006.226 1.251.226 1.251l-.678-3.67.233 1.288-.663-3.656.218 1.26s-.663-3.664-.67-3.672c.005.006.225 1.267.225 1.267s-.663-3.649-.663-3.664c0 .018.218 1.259.218 1.259l-.663-3.649.226 1.274-.595-3.716.226 1.29-.678-3.695.233 1.29c-1.025-11.188-10.267-19.623-21.514-19.623H66.023z\u0022/\u003E\u003Cpath fill=\u0022url(#b)\u0022 d=\u0022M320.16 310.96a17 17 0 0 0-.445-2.39 15.6 15.6 0 0 0-.445-2.397 16 16 0 0 0-.445-2.397 17 17 0 0 0-.437-2.382 16 16 0 0 0-.445-2.39 15.6 15.6 0 0 0-.445-2.397 17 17 0 0 0-.437-2.397 18 18 0 0 0-.445-2.39 17 17 0 0 0-.445-2.389 15.6 15.6 0 0 0-.445-2.397 15.5 15.5 0 0 0-.445-2.39 15.6 15.6 0 0 0-.444-2.397 16 16 0 0 0-.437-2.39c-.09-.821-.242-1.62-.445-2.396a16 16 0 0 0-.445-2.39 15.6 15.6 0 0 0-.446-2.397 15.5 15.5 0 0 0-.444-2.39 15 15 0 0 0-.437-2.397 16 16 0 0 0-.445-2.39 16 16 0 0 0-.445-2.396 14 14 0 0 0-.445-2.398 15 15 0 0 0-.437-2.397 15.6 15.6 0 0 0-.444-2.397 16 16 0 0 0-.445-2.39 15.6 15.6 0 0 0-.446-2.397 15.5 15.5 0 0 0-.437-2.39 15.6 15.6 0 0 0-.444-2.396 16 16 0 0 0-.445-2.397 15 15 0 0 0-.445-2.397 15 15 0 0 0-.445-2.398 15 15 0 0 0-.445-2.39 14 14 0 0 0-.437-2.389 15 15 0 0 0-.445-2.397 15 15 0 0 0-.445-2.397 15 15 0 0 0-.445-2.397 15 15 0 0 0-.437-2.397 15 15 0 0 0-.444-2.405 15 15 0 0 0-.445-2.39 14 14 0 0 0-.445-2.396 15 15 0 0 0-.445-2.398 15 15 0 0 0-.437-2.397 15 15 0 0 0-.445-2.397 15 15 0 0 0-.445-2.397 14.7 14.7 0 0 0-.445-2.39 14 14 0 0 0-.445-2.397 14 14 0 0 0-.437-2.397 14.7 14.7 0 0 0-.445-2.39 14 14 0 0 0-.445-2.396 14 14 0 0 0-.444-2.397 14 14 0 0 0-.438-2.405 15 15 0 0 0-.445-2.39 15 15 0 0 0-.445-2.397 14 14 0 0 0-.445-2.397 13.4 13.4 0 0 0-.444-2.397 14 14 0 0 0-.437-2.397 14 14 0 0 0-.445-2.397 14 14 0 0 0-.445-2.405 14 14 0 0 0-.445-2.39 13.3 13.3 0 0 0-.445-2.397 13.3 13.3 0 0 0-.445-2.397c-.648-7.176-6.679-12.792-14.021-12.792h-213.5c-7.342 0-13.365 5.616-14.021 12.792a14 14 0 0 0-.437 2.397 15 15 0 0 0-.445 2.397 14 14 0 0 0-.438 2.39c-.21.724-.37 1.523-.445 2.344a14.6 14.6 0 0 0-.444 2.398 14.6 14.6 0 0 0-.437 2.397 14.6 14.6 0 0 0-.445 2.397 14.7 14.7 0 0 0-.437 2.397 15.5 15.5 0 0 0-.445 2.397 15.6 15.6 0 0 0-.445 2.39 15 15 0 0 0-.437 2.404 15.6 15.6 0 0 0-.445 2.397 14.7 14.7 0 0 0-.438 2.397 15.6 15.6 0 0 0-.445 2.39 15 15 0 0 0-.437 2.397 16 16 0 0 0-.444 2.397 15 15 0 0 0-.437 2.39 16 16 0 0 0-.445 2.397 16 16 0 0 0-.445 2.397 15 15 0 0 0-.437 2.397c-.181.777-.34 1.576-.415 2.397a15 15 0 0 0-.437 2.397 15.6 15.6 0 0 0-.445 2.39 16 16 0 0 0-.445 2.405 14.7 14.7 0 0 0-.437 2.397 16 16 0 0 0-.445 2.397 15.6 15.6 0 0 0-.43 2.39 16 16 0 0 0-.444 2.397 15.6 15.6 0 0 0-.446 2.39 16.5 16.5 0 0 0-.437 2.389 16 16 0 0 0-.445 2.397 16 16 0 0 0-.437 2.397 16 16 0 0 0-.445 2.397c-.196.784-.362 1.576-.437 2.397a15.6 15.6 0 0 0-.445 2.39 17 17 0 0 0-.438 2.397 15.6 15.6 0 0 0-.444 2.39 17 17 0 0 0-.445 2.396c-.18.792-.339 1.591-.422 2.413a16 16 0 0 0-.445 2.397 17 17 0 0 0-.437 2.397 17 17 0 0 0-.445 2.39 17 17 0 0 0-.445 2.397 16.5 16.5 0 0 0-.437 2.39 17 17 0 0 0-.445 2.396 17 17 0 0 0-.437 2.39 17 17 0 0 0-.445 2.397 17 17 0 0 0-.437 2.39 18 18 0 0 0-.445 2.397 18 18 0 0 0-.445 2.39 18 18 0 0 0-.445 2.396 17 17 0 0 0-.437 2.39 18 18 0 0 0-.445 2.39 17 17 0 0 0-.437 2.397 17 17 0 0 0-.437 2.397 18 18 0 0 0-.445 2.39 17 17 0 0 0-.438 2.381 18 18 0 0 0-.445 2.398 17 17 0 0 0-.437 2.397 18 18 0 0 0-.445 2.39 17.3 17.3 0 0 0-.528 4.175v44.483c0 9.514 7.712 17.217 17.217 17.217h261.17c9.514 0 17.217-7.704 17.217-17.217v-44.483c.03-1.394-.165-2.789-.497-4.123z\u0022/\u003E\u003Cpath fill=\u0022url(#c)\u0022 d=\u0022M82.29 154.41 32.84 308.5c94.084-11.285 185.65-11.337 278.35-6.226l-47.596-147.87z\u0022/\u003E\u003Cpath fill=\u0022url(#d)\u0022 d=\u0022M27.82 300.49a18 18 0 0 0-.445 2.39 17 17 0 0 0-.437 2.382 18 18 0 0 0-.445 2.404 17 17 0 0 0-.437 2.39 18 18 0 0 0-.444 2.39 17.4 17.4 0 0 0-.528 4.183v18.25a17.8 17.8 0 0 0 12.25 4.87h271.12c4.741 0 9.038-1.854 12.242-4.87v-18.25a17.4 17.4 0 0 0-.528-4.183 17 17 0 0 0-.445-2.39 15.4 15.4 0 0 0-.445-2.39 16 16 0 0 0-.444-2.404 17 17 0 0 0-.437-2.382 16 16 0 0 0-.446-2.39 15.6 15.6 0 0 0-.445-2.397 17 17 0 0 0-.437-2.39c-.09-.821-.248-1.62-.445-2.397a17 17 0 0 0-.444-2.39 15.6 15.6 0 0 0-.445-2.396 16 16 0 0 0-.445-2.39 15.6 15.6 0 0 0-.445-2.39 15.6 15.6 0 0 0-.437-2.397c-.09-.821-.241-1.62-.445-2.397a16 16 0 0 0-.445-2.39 16 16 0 0 0-.445-2.397 15.5 15.5 0 0 0-.445-2.39 15 15 0 0 0-.437-2.396 16 16 0 0 0-.445-2.397 15.5 15.5 0 0 0-.445-2.39 14 14 0 0 0-.444-2.397 15 15 0 0 0-.438-2.39 16 16 0 0 0-.308-1.824 18 18 0 0 0-1.727-.098H37.334c-.58 0-1.153.042-1.726.098a16 16 0 0 0-.316 1.824 17 17 0 0 0-.438 2.39 16 16 0 0 0-.444 2.397 16.5 16.5 0 0 0-.437 2.39c-.196.784-.362 1.575-.445 2.397a17 17 0 0 0-.445 2.397 16.5 16.5 0 0 0-.437 2.39 17 17 0 0 0-.445 2.396 17 17 0 0 0-.437 2.39 17 17 0 0 0-.445 2.397 17 17 0 0 0-.438 2.397 18 18 0 0 0-.444 2.39 18 18 0 0 0-.445 2.39 18 18 0 0 0-.445 2.397 17 17 0 0 0-.437 2.39 18 18 0 0 0-.445 2.396 17 17 0 0 0-.438 2.39c-.165.776-.323 1.575-.407 2.397\u0022/\u003E\u003Cpath fill=\u0022url(#g)\u0022 d=\u0022M319.72 308.56a15.6 15.6 0 0 0-.445-2.397 16 16 0 0 0-.445-2.397 16.6 16.6 0 0 0-.437-2.382 16 16 0 0 0-.445-2.39 15.6 15.6 0 0 0-.445-2.397 17 17 0 0 0-.437-2.397 18 18 0 0 0-.445-2.39 17 17 0 0 0-.445-2.39 15.6 15.6 0 0 0-.445-2.396 15.6 15.6 0 0 0-.445-2.39 15.6 15.6 0 0 0-.445-2.397 16 16 0 0 0-.437-2.39c-.09-.821-.241-1.62-.445-2.397a16 16 0 0 0-.444-2.39 15.6 15.6 0 0 0-.445-2.396 15.6 15.6 0 0 0-.446-2.39 15 15 0 0 0-.437-2.397 16 16 0 0 0-.445-2.39 16 16 0 0 0-.444-2.397 14 14 0 0 0-.34-1.945 17.14 17.14 0 0 0-7.545-1.756H42.303c-2.707 0-5.27.64-7.546 1.756-.15.634-.279 1.282-.34 1.945a17 17 0 0 0-.436 2.397 17 17 0 0 0-.445 2.39 17 17 0 0 0-.445 2.397 16.5 16.5 0 0 0-.438 2.39 17 17 0 0 0-.445 2.397 17 17 0 0 0-.437 2.39 17 17 0 0 0-.445 2.396 17 17 0 0 0-.437 2.39 18 18 0 0 0-.445 2.397 18 18 0 0 0-.445 2.39 18 18 0 0 0-.445 2.397 17 17 0 0 0-.437 2.39 18 18 0 0 0-.445 2.389 17 17 0 0 0-.437 2.397 17 17 0 0 0-.437 2.397 18 18 0 0 0-.445 2.39 17 17 0 0 0-.438 2.382 18 18 0 0 0-.444 2.397 17 17 0 0 0-.437 2.397 18 18 0 0 0-.445 2.39 17.2 17.2 0 0 0-.527 4.168v5.918c0 9.513 7.711 17.217 17.217 17.217h261.17c9.513 0 17.217-7.704 17.217-17.217v-5.91c0-1.44-.196-2.834-.528-4.176-.068-.822-.226-1.613-.414-2.39z\u0022/\u003E\u003Cpath fill=\u0022url(#i)\u0022 d=\u0022M25.09 359.59c0 9.513 7.712 17.217 17.217 17.217h261.17c9.513 0 17.217-7.704 17.217-17.217v-44.483c0-9.513-7.704-17.217-17.217-17.217H42.307c-9.506 0-17.217 7.704-17.217 17.217z\u0022/\u003E\u003Cpath fill=\u0022url(#j)\u0022 d=\u0022M42.31 306.93c-4.523 0-8.201 3.679-8.201 8.202v44.483c0 4.522 3.678 8.201 8.201 8.201h261.17c4.523 0 8.202-3.679 8.202-8.201v-44.483c0-4.523-3.68-8.202-8.202-8.202z\u0022/\u003E\u003Cpath fill=\u0022url(#k)\u0022 d=\u0022M300.25 310.18c4.404 0 7.985 3.372 7.985 7.518v40.776c0 4.146-3.581 7.518-7.985 7.518H45.96c-4.404 0-7.985-3.372-7.985-7.518v-40.776c0-4.146 3.581-7.518 7.985-7.518z\u0022/\u003E\u003Cpath fill=\u0022url(#l)\u0022 d=\u0022M286.77 348.09c-5.736 0-10.214 3.694-10.214 8.413s4.485 8.412 10.214 8.412h6.068c5.73 0 10.214-3.694 10.214-8.412s-4.493-8.413-10.214-8.413z\u0022/\u003E\u003Cpath fill=\u0022url(#m)\u0022 d=\u0022M286.77 350.39c-4.395 0-7.968 2.767-7.968 6.159s3.573 6.15 7.968 6.15h6.068c4.395 0 7.96-2.758 7.96-6.15s-3.565-6.159-7.96-6.159z\u0022/\u003E\u003Cpath fill=\u0022url(#n)\u0022 d=\u0022M300.04 356.59c0 2.985-3.226 5.405-7.206 5.405h-6.069c-3.98 0-7.214-2.412-7.214-5.405 0-2.985 3.234-5.405 7.214-5.405h6.069c3.98 0 7.206 2.412 7.206 5.405\u0022/\u003E\u003Cpath fill=\u0022url(#o)\u0022 d=\u0022M286.77 352.69c-3.098 0-5.714 1.87-5.714 4.086 0 2.223 2.616 4.093 5.714 4.093h6.068c3.09 0 5.707-1.87 5.707-4.093 0-2.217-2.616-4.086-5.707-4.086z\u0022/\u003E\u003Cpath fill=\u0022url(#q)\u0022 d=\u0022M286.53 351.79c-2.548 0-4.53 1.568-4.53 2.917 0 1.35 1.982 2.91 4.53 2.91h6.55c2.594 0 4.524-1.538 4.524-2.91 0-1.38-1.93-2.917-4.523-2.917z\u0022/\u003E\u003Cg id=\u0022y\u0022\u003E\u003Cg id=\u0022x\u0022\u003E\u003Cpath fill=\u0022url(#r)\u0022 fill-rule=\u0022evenodd\u0022 stroke=\u0022#dedede\u0022 stroke-opacity=\u0022.988\u0022 stroke-width=\u00222.5\u0022 d=\u0022M61.28 317.77c-1.5 0-2.71 1.21-2.71 2.708v.675c0 .688-.539 1.274-1.276 1.274h-3.668c-1.499 0-2.71 1.65-2.71 3.148v15.119a2.707 2.707 0 0 0 2.71 2.708h20.091c1.5 0 2.71-1.21 2.71-2.708v-15.12c0-1.497-1.21-3.147-2.71-3.147H70.05a1.21 1.21 0 0 1-1.276-1.234v-.715a2.707 2.707 0 0 0-2.71-2.708z\u0022/\u003E\u003Cpath fill=\u0022none\u0022 d=\u0022M61.48 316.29c-2.602 0-4.656 2.13-4.838 4.692h-2.2c-2.719 0-4.985 2.266-4.985 4.985v13.782c0 2.72 2.266 4.985 4.985 4.985h18.474c2.72 0 4.985-2.266 4.985-4.985v-13.782c0-2.72-2.266-4.985-4.985-4.985h-2.2c-.182-2.562-2.235-4.692-4.838-4.692z\u0022/\u003E\u003Cpath fill=\u0022none\u0022 stroke=\u0022#e4e40d\u0022 stroke-linecap=\u0022round\u0022 stroke-width=\u00223\u0022 d=\u0022M56.64 337.59v-4.692m4.69 4.692v-4.692m4.69 4.692v-4.692m4.69 4.692v-4.692\u0022/\u003E\u003Cpath fill=\u0022url(#s)\u0022 d=\u0022M62.15 346.59c-2.888 0-5.142 3.31-5.142 7.538s2.258 7.538 5.142 7.538h3.055c2.884 0 5.142-3.31 5.142-7.538s-2.262-7.538-5.142-7.538z\u0022/\u003E\u003Cpath fill=\u0022url(#t)\u0022 d=\u0022M62.15 348.59c-2.212 0-4.011 2.479-4.011 5.519s1.799 5.511 4.011 5.511h3.055c2.212 0 4.007-2.472 4.007-5.512s-1.795-5.518-4.007-5.518z\u0022/\u003E\u003Cpath fill=\u0022url(#u)\u0022 d=\u0022M68.83 354.09c0 2.675-1.624 4.843-3.628 4.843h-3.055c-2.004 0-3.632-2.161-3.632-4.843 0-2.675 1.628-4.843 3.632-4.843h3.055c2.004 0 3.628 2.161 3.628 4.843\u0022/\u003E\u003Cpath fill=\u0022url(#v)\u0022 d=\u0022M62.15 350.59c-1.56 0-2.877 1.675-2.877 3.661 0 1.993 1.317 3.668 2.877 3.668h3.055c1.556 0 2.873-1.675 2.873-3.668 0-1.986-1.317-3.661-2.873-3.661z\u0022/\u003E\u003Cpath fill=\u0022url(#w)\u0022 d=\u0022M62.03 349.79c-1.283 0-2.28 1.405-2.28 2.614 0 1.21.997 2.607 2.28 2.607h3.298c1.305 0 2.277-1.378 2.277-2.607 0-1.236-.972-2.614-2.277-2.614z\u0022/\u003E\u003C/g\u003E\u003Cuse xlink:href=\u0022#x\u0022 transform=\u0022translate(32.6)\u0022/\u003E\u003C/g\u003E\u003Cuse xlink:href=\u0022#y\u0022 transform=\u0022translate(65.21)\u0022/\u003E\u003C/svg\u003E\n",
+    "truenas-scale": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xml:space=\u0022preserve\u0022 id=\u0022Layer_1\u0022 x=\u00220\u0022 y=\u00220\u0022 version=\u00221.1\u0022 viewBox=\u00220 82.54 512 346.92\u0022\u003E\u003Cstyle\u003E.st0{fill:#53bcea}.st1{fill:#3793d3}.st2{fill:#adadad}\u003C/style\u003E\u003Cpath d=\u0022M194.39 111.37c-27.63 15.79-50.36 28.95-50.6 29.07-.48.6 43.78 25.84 45.22 25.84.6 0 13.64-7.06 28.71-15.67l27.51-15.79v-26.08c0-14.47-.12-26.2-.36-26.2-.11 0-22.84 12.92-50.48 28.83\u0022 class=\u0022st0\u0022/\u003E\u003Cpath d=\u0022M265.57 108.26v25.72l4.55 2.87c9.21 5.98 50.72 29.43 52.04 29.43 1.44 0 42.35-23.09 44.26-25 .72-.72-98.21-58.74-100.25-58.74-.36 0-.6 11.61-.6 25.72\u0022 class=\u0022st1\u0022/\u003E\u003Cpath d=\u0022M233.15 165.44c-11.48 6.7-21.17 12.68-21.29 13.4-.48 1.44 41.87 25.84 44.26 25.36 2.51-.36 44.02-23.93 44.14-25 0-.96-43.54-26.08-44.98-25.96-.6 0-10.52 5.62-22.13 12.2\u0022 class=\u0022st2\u0022/\u003E\u003Cpath d=\u0022M60.77 188.17c-27.51 15.79-49.64 29.19-49.05 29.67 1.91 2.03 42.83 25 44.26 25 1.67 0 50.96-27.99 54.43-30.86 1.79-1.67 2.03-4.55 2.03-27.39 0-14-.36-25.48-.84-25.36-.59-.01-23.44 13.03-50.83 28.94\u0022 class=\u0022st0\u0022/\u003E\u003Cpath d=\u0022M132.79 185.06v26.2l27.39 15.79c15.19 8.73 28.11 15.79 28.95 15.79 1.32 0 39.48-21.29 43.42-24.28 1.56-1.2-4.9-5.38-40.79-25.96-23.45-13.52-46.3-26.56-50.84-29.07l-8.13-4.67z\u0022 class=\u0022st1\u0022/\u003E\u003Cpath d=\u0022M328.01 187.69c-27.16 15.79-49.53 29.07-49.53 29.55-.12.6 9.81 6.82 21.89 13.88l22.02 12.68 3.59-2.15c2.03-1.2 14.12-8.13 26.92-15.55s24.04-14 24.88-14.59c1.08-.96 1.44-7.78 1.44-26.8 0-14.12-.36-25.6-.84-25.48-.6-.01-23.21 12.79-50.37 28.46\u0022 class=\u0022st0\u0022/\u003E\u003Cpath d=\u0022M399.55 185.18v26.32l26.44 15.19c14.59 8.37 27.51 15.55 28.59 15.79 1.79.48 47.49-24.52 46.41-25.36-.24-.24-89.24-51.2-100.49-57.66-.59-.24-.95 11.37-.95 25.72\u0022 class=\u0022st1\u0022/\u003E\u003Cpath d=\u0022M99.53 242.48c-17.71 10.29-21.65 12.92-20.34 14.12 2.15 2.15 41.99 24.88 43.42 24.88 1.32 0 41.03-22.73 43.42-24.88 1.08-.96-3.47-4.19-20.22-13.76-11.96-6.94-22.37-12.68-23.09-12.8-.7-.12-11.11 5.5-23.19 12.44m267.12-.24c-11.84 6.82-21.65 12.8-21.77 13.4-.24.48 9.69 6.7 22.01 13.64l22.25 12.68 21.66-12.44c11.96-6.94 22.01-12.92 22.61-13.4.72-.72-42.83-26.44-44.62-26.44-.36 0-10.29 5.62-22.14 12.56\u0022 class=\u0022st2\u0022/\u003E\u003Cpath d=\u0022m.24 261.98.36 26.44 55.03 31.7c30.26 17.35 55.38 31.58 55.86 31.58.6 0 .84-11.72.72-25.96l-.36-25.96-49.64-28.47c-27.28-15.79-52.52-30.26-55.99-32.18L0 235.42z\u0022 class=\u0022st1\u0022/\u003E\u003Cpath d=\u0022m455.42 267.6-55.75 32.06-.12 25.96c0 14.36.36 26.08.72 26.08s25.72-14.36 56.22-31.94L512 287.94v-26.2c0-14.36-.12-26.08-.36-26.08-.12 0-25.48 14.36-56.22 31.94m-261.27-2.27c-27.04 15.55-49.53 28.59-49.88 28.95-.24.36 9.69 6.46 22.13 13.64l22.73 12.92 27.99-15.91 27.99-16.03.12-26.08c0-14.24-.36-25.96-.84-25.96-.59 0-23.08 12.8-50.24 28.47\u0022 class=\u0022st0\u0022/\u003E\u003Cpath d=\u0022M265.57 261.86v25.12l3.35 2.27c1.79 1.2 14.59 8.85 28.59 16.75l25.36 14.6 22.25-12.8c17.59-10.05 21.89-13.04 20.7-14.12-2.15-2.03-97.85-56.82-99.17-56.82-.6 0-1.08 10.77-1.08 25\u0022 class=\u0022st1\u0022/\u003E\u003Cpath d=\u0022M233.27 319.52c-11.48 6.58-21.29 12.44-21.77 12.92-.72.6 38.52 24.28 43.54 26.2 1.2.48 45.22-24.76 45.22-25.84-.12-1.2-42.59-25.36-44.5-25.36-.84 0-11 5.38-22.49 12.08\u0022 class=\u0022st2\u0022/\u003E\u003Cpath d=\u0022m133.02 339.38.36 26.08 51.44 29.67c28.35 16.27 53.47 30.74 55.99 32.06l4.43 2.27v-52.28l-55.39-31.94c-30.5-17.47-55.87-31.82-56.34-31.82-.37 0-.61 11.72-.49 25.96\u0022 class=\u0022st1\u0022/\u003E\u003Cpath d=\u0022M324.19 343.69c-28.71 16.63-53.59 31.1-55.39 32.3l-3.23 2.03v25.72c0 14.12.24 25.72.6 25.72s25.72-14.36 56.22-31.94l55.63-32.06V339.5c0-14.36-.36-26.08-.84-25.96-.6 0-24.4 13.64-52.99 30.15\u0022 class=\u0022st0\u0022/\u003E\u003C/svg\u003E",
+    "kubernetes": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 width=\u0022722.846\u0022 height=\u0022701.966\u0022\u003E\u003Cpath d=\u0022M365.313 184.813a46.725 46.342 0 0 0-17.907 4.53l-244.343 116.75a46.725 46.342 0 0 0-25.282 31.438L17.5 599.781a46.725 46.342 0 0 0 6.344 35.532A46.725 46.342 0 0 0 26.5 639l169.125 210.281a46.725 46.342 0 0 0 36.531 17.438l271.219-.063a46.725 46.342 0 0 0 36.531-17.406L708.97 638.938a46.725 46.342 0 0 0 9.031-39.22l-60.375-262.25a46.725 46.342 0 0 0-25.281-31.437L387.969 189.344a46.725 46.342 0 0 0-22.656-4.531z\u0022 style=\u0022fill:#326ce5;fill-opacity:1;stroke:#fff;stroke-width:0;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none\u0022 transform=\u0022translate(-6.326 -174.752)\u0022/\u003E\u003Cpath d=\u0022M367.734 274.06c-8.077 0-14.626 7.276-14.625 16.25 0 .137.028.269.03.406-.011 1.22-.07 2.688-.03 3.75.192 5.176 1.32 9.137 2 13.906 1.23 10.207 2.26 18.667 1.625 26.531-.619 2.966-2.803 5.678-4.75 7.563l-.344 6.187a190 190 0 0 0-26.438 4.063c-37.974 8.622-70.67 28.183-95.562 54.594a245 245 0 0 1-5.281-3.75c-2.612.352-5.25 1.158-8.688-.844-6.545-4.406-12.506-10.487-19.719-17.813-3.305-3.504-5.698-6.84-9.625-10.218-.891-.767-2.252-1.805-3.25-2.594-3.07-2.448-6.69-3.724-10.187-3.844-4.496-.154-8.824 1.604-11.656 5.156-5.036 6.316-3.424 15.968 3.593 21.563.072.057.147.1.22.156.963.782 2.144 1.783 3.03 2.438 4.167 3.076 7.974 4.651 12.125 7.093 8.747 5.402 15.999 9.881 21.75 15.282 2.246 2.394 2.639 6.613 2.938 8.437l4.687 4.188c-25.093 37.763-36.706 84.41-29.843 131.937l-6.125 1.781c-1.615 2.085-3.896 5.365-6.282 6.344-7.525 2.37-15.994 3.24-26.218 4.313-4.8.399-8.943.16-14.032 1.125-1.12.212-2.68.618-3.906.906l-.125.031c-.067.016-.154.048-.219.063-8.62 2.082-14.157 10.006-12.375 17.812 1.784 7.808 10.204 12.557 18.875 10.688.063-.015.154-.017.22-.032.097-.022.183-.07.28-.093 1.21-.266 2.724-.56 3.782-.844 5.003-1.34 8.627-3.308 13.125-5.031 9.677-3.471 17.691-6.37 25.5-7.5 3.26-.256 6.697 2.012 8.406 2.968l6.375-1.093c14.67 45.482 45.414 82.245 84.344 105.312l-2.657 6.375c.958 2.476 2.014 5.825 1.3 8.27-2.838 7.36-7.7 15.13-13.237 23.793-2.681 4.002-5.425 7.107-7.844 11.687-.579 1.096-1.316 2.78-1.875 3.938-3.759 8.042-1.002 17.305 6.219 20.78 7.266 3.499 16.284-.19 20.187-8.25.006-.01.026-.019.032-.03.004-.01-.004-.023 0-.031.555-1.143 1.343-2.645 1.812-3.72 2.072-4.746 2.762-8.814 4.219-13.405 3.87-9.72 5.995-19.92 11.322-26.275 1.46-1.74 3.837-2.41 6.303-3.07l3.312-6c33.939 13.028 71.927 16.523 109.875 7.907a190 190 0 0 0 25.094-7.562c.931 1.65 2.661 4.825 3.125 5.625 2.506.815 5.24 1.236 7.469 4.53 3.985 6.81 6.71 14.865 10.031 24.595 1.457 4.59 2.178 8.659 4.25 13.406.472 1.082 1.256 2.605 1.813 3.75 3.894 8.085 12.942 11.786 20.218 8.281 7.22-3.478 9.98-12.74 6.22-20.781-.56-1.158-1.328-2.842-1.907-3.938-2.42-4.58-5.163-7.654-7.844-11.656-5.537-8.662-10.13-15.858-12.969-23.219-1.187-3.796.2-6.157 1.125-8.625-.553-.634-1.738-4.22-2.437-5.906 40.457-23.888 70.298-62.021 84.312-106.062 1.893.297 5.182.879 6.25 1.093 2.2-1.45 4.222-3.343 8.188-3.031 7.808 1.13 15.823 4.03 25.5 7.5 4.498 1.723 8.121 3.723 13.125 5.063 1.057.283 2.572.547 3.781.812.097.024.183.071.281.094.066.014.156.017.22.03 8.671 1.868 17.093-2.878 18.874-10.687 1.78-7.807-3.754-15.732-12.375-17.812-1.254-.285-3.032-.77-4.25-1-5.09-.964-9.23-.726-14.031-1.125-10.225-1.071-18.694-1.943-26.219-4.313-3.068-1.19-5.251-4.84-6.312-6.343l-5.907-1.72c3.063-22.154 2.237-45.21-3.062-68.28-5.349-23.285-14.8-44.581-27.406-63.344 1.515-1.377 4.376-3.911 5.187-4.656.237-2.625.033-5.376 2.75-8.282 5.751-5.4 13.003-9.879 21.75-15.28 4.152-2.443 7.99-4.018 12.156-7.095.943-.695 2.23-1.797 3.219-2.593 7.015-5.597 8.63-15.249 3.594-21.563s-14.797-6.909-21.813-1.312c-.998.79-2.353 1.822-3.25 2.593-3.926 3.378-6.351 6.715-9.656 10.22-7.212 7.325-13.174 13.437-19.719 17.843-2.836 1.651-6.99 1.08-8.875.969l-5.562 3.968c-31.72-33.26-74.905-54.525-121.406-58.656-.13-1.949-.3-5.471-.344-6.531-1.904-1.822-4.204-3.377-4.781-7.313-.637-7.864.426-16.324 1.656-26.53.679-4.77 1.807-8.731 2-13.907.044-1.177-.027-2.884-.031-4.156-.001-8.974-6.548-16.251-14.625-16.25zM349.42 387.497l-4.344 76.719-.312.156c-.291 6.863-5.94 12.344-12.875 12.344-2.84 0-5.463-.912-7.594-2.469l-.125.063-62.906-44.594c19.334-19.011 44.063-33.06 72.562-39.531a154 154 0 0 1 15.594-2.688zm36.656 0c33.274 4.092 64.045 19.159 87.625 42.25l-62.5 44.313-.218-.094c-5.548 4.052-13.364 3.046-17.688-2.375a12.8 12.8 0 0 1-2.812-7.469l-.063-.031zm-147.625 70.875 57.438 51.375-.063.313c5.185 4.507 5.95 12.328 1.625 17.75a12.9 12.9 0 0 1-6.687 4.406l-.063.25-73.625 21.25c-3.747-34.265 4.329-67.574 21.375-95.344zm258.157.031c8.534 13.833 14.996 29.282 18.843 46.032 3.801 16.548 4.755 33.067 3.188 49.03l-74-21.312-.063-.312c-6.626-1.811-10.699-8.552-9.156-15.313a12.8 12.8 0 0 1 4.094-6.843l-.031-.157zm-140.657 55.313h23.532l14.625 18.281-5.25 22.813-21.125 10.156-21.188-10.188-5.25-22.812zm75.438 62.562c1-.05 1.995.04 2.969.22l.125-.157 76.156 12.875c-11.146 31.313-32.473 58.44-60.969 76.594l-29.562-71.407.093-.125c-2.715-6.31.002-13.71 6.25-16.718 1.6-.77 3.271-1.197 4.938-1.282zm-127.906.313c5.811.081 11.024 4.115 12.375 10.031.632 2.77.324 5.514-.72 7.938l.22.28-29.25 70.688c-27.347-17.548-49.13-43.824-60.782-76.062l75.5-12.813.125.157c.845-.156 1.701-.23 2.532-.22zm63.78 30.969a12.76 12.76 0 0 1 6.032 1.28c2.56 1.233 4.537 3.174 5.781 5.5h.282l37.218 67.25a154 154 0 0 1-14.875 4.157c-28.464 6.463-56.838 4.505-82.53-4.25l37.124-67.125h.063a12.91 12.91 0 0 1 10.906-6.812z\u0022 style=\u0022font-size:medium;font-style:normal;font-variant:normal;font-weight:400;font-stretch:normal;text-indent:0;text-align:start;text-decoration:none;line-height:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;block-progression:tb;writing-mode:lr-tb;text-anchor:start;baseline-shift:baseline;color:#000;fill:#fff;fill-opacity:1;stroke:#fff;stroke-width:.25;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;marker:none;visibility:visible;display:inline;overflow:visible;font-family:Sans;-inkscape-font-specification:Sans\u0022 transform=\u0022translate(-6.326 -174.752)\u0022/\u003E\u003C/svg\u003E",
+    "talos": "\u003Csvg xmlns=\u0022http://www.w3.org/2000/svg\u0022 xmlns:xlink=\u0022http://www.w3.org/1999/xlink\u0022 viewBox=\u00220 0 203.74 226.05\u0022\u003E\u003Cdefs\u003E\u003ClinearGradient id=\u0022a\u0022 x1=\u0022101.85\u0022 x2=\u0022101.85\u0022 y1=\u0022-15.19\u0022 y2=\u0022237.81\u0022 gradientUnits=\u0022userSpaceOnUse\u0022\u003E\u003Cstop offset=\u00220\u0022 stop-color=\u0022#ffd200\u0022/\u003E\u003Cstop offset=\u0022.06\u0022 stop-color=\u0022#ffb500\u0022/\u003E\u003Cstop offset=\u0022.14\u0022 stop-color=\u0022#ff8c00\u0022/\u003E\u003Cstop offset=\u0022.21\u0022 stop-color=\u0022#ff7300\u0022/\u003E\u003Cstop offset=\u0022.26\u0022 stop-color=\u0022#ff6a00\u0022/\u003E\u003Cstop offset=\u0022.33\u0022 stop-color=\u0022#fc4f0e\u0022/\u003E\u003Cstop offset=\u0022.43\u0022 stop-color=\u0022#f92f1e\u0022/\u003E\u003Cstop offset=\u0022.51\u0022 stop-color=\u0022#f81b27\u0022/\u003E\u003Cstop offset=\u0022.57\u0022 stop-color=\u0022#f7142b\u0022/\u003E\u003Cstop offset=\u0022.68\u0022 stop-color=\u0022#df162e\u0022/\u003E\u003Cstop offset=\u0022.79\u0022 stop-color=\u0022#af1a38\u0022/\u003E\u003Cstop offset=\u00221\u0022 stop-color=\u0022#4b214c\u0022/\u003E\u003C/linearGradient\u003E\u003ClinearGradient xlink:href=\u0022#a\u0022 id=\u0022b\u0022 x1=\u002224.84\u0022 x2=\u002224.84\u0022 y1=\u0022-15.19\u0022 y2=\u0022237.81\u0022/\u003E\u003ClinearGradient xlink:href=\u0022#a\u0022 id=\u0022c\u0022 x1=\u0022178.9\u0022 x2=\u0022178.9\u0022 y1=\u0022-15.19\u0022 y2=\u0022237.81\u0022/\u003E\u003ClinearGradient xlink:href=\u0022#a\u0022 id=\u0022d\u0022 x1=\u0022145.06\u0022 x2=\u0022145.06\u0022 y1=\u0022-15.19\u0022 y2=\u0022237.81\u0022/\u003E\u003ClinearGradient xlink:href=\u0022#a\u0022 id=\u0022e\u0022 x1=\u002258.64\u0022 x2=\u002258.64\u0022 y1=\u0022-15.19\u0022 y2=\u0022237.81\u0022/\u003E\u003C/defs\u003E\u003Cg data-name=\u0022Layer 2\u0022\u003E\u003Cg data-name=\u0022Layer 1\u0022\u003E\u003Cpath d=\u0022M101.89 226.05c2.85 0 5.67-.15 8.46-.35V.35c-2.8-.21-5.62-.35-8.48-.35s-5.7.14-8.52.35v225.34c2.81.21 5.64.35 8.5.36Z\u0022 style=\u0022fill:url(#a)\u0022/\u003E\u003Cpath d=\u0022m11.56 50.9-2.44-2.43A113 113 0 0 0 .2 63.61c29.42 29.89 32.52 44.31 32.48 49.14C32.57 125 17.58 144.21 0 162a114 114 0 0 0 8.84 15.15c1-1 1.95-1.92 2.92-2.9 25.37-25.54 37.77-45.61 37.92-61.38S37.36 77 11.56 50.9\u0022 style=\u0022fill:url(#b)\u0022/\u003E\u003Cpath d=\u0022m192 174.29 2.92 2.9a114 114 0 0 0 8.82-15.19c-17.57-17.83-32.56-37.09-32.68-49.29-.11-11.9 14.79-31.15 32.46-49.18a113 113 0 0 0-8.9-15.1l-2.44 2.43c-25.8 26.05-38.27 46.34-38.12 62s12.55 35.89 37.94 61.43\u0022 style=\u0022fill:url(#c)\u0022/\u003E\u003Cpath d=\u0022M140.68 112.83c0-22 9.81-58.58 24.92-93.15A113 113 0 0 0 150.45 11c-16.54 37.27-26.78 76.91-26.78 101.87 0 24.15 11.09 64.23 27.93 101.7a113 113 0 0 0 14.84-8.77c-15.59-35.07-25.76-71.73-25.76-92.97\u0022 style=\u0022fill:url(#d)\u0022/\u003E\u003Cpath d=\u0022M80 112.83c0-25.09-10.65-64.95-27-101.76a113 113 0 0 0-14.93 8.64C53.21 54.26 63 90.85 63 112.83c0 21.23-10.17 57.88-25.76 92.91a114 114 0 0 0 14.84 8.77C68.94 177.05 80 137 80 112.83\u0022 style=\u0022fill:url(#e)\u0022/\u003E\u003C/g\u003E\u003C/g\u003E\u003C/svg\u003E"
+  },
+  "topLevel": [
+    {
+      "kind": "title",
+      "id": "title",
+      "x": 688,
+      "y": -76.5
+    },
+    {
+      "kind": "legend",
+      "title": "Legend",
+      "rows": ["access", "speed", "logical", "console", "power", "flow", "overlay"],
+      "labels": {},
+      "id": "legend",
+      "x": 688,
+      "y": 48
+    },
+    {
+      "kind": "internet",
+      "name": "Internet",
+      "note": "public: true names only",
+      "ports": [
+        {
+          "id": "wan",
+          "label": "WAN",
+          "type": "rj45",
+          "tagged": []
+        }
+      ],
+      "id": "internet",
+      "x": 1496,
+      "y": -76.5
+    },
+    {
+      "kind": "device",
+      "role": "cloud",
+      "name": "Cloudflare",
+      "type": "cloud",
+      "icons": ["cloudflare"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [
+        {
+          "icon": "glyph-shield",
+          "name": "WAF \u002B DNS",
+          "note": "public: true names"
+        },
+        {
+          "icon": "cloudflared",
+          "name": "Tunnel",
+          "note": "to the Tunnel Connector"
+        },
+        {
+          "icon": "cloudflare-zero-trust",
+          "name": "Access",
+          "note": "router-ssh only"
+        }
+      ],
+      "ssids": [],
+      "id": "cloudflare",
+      "x": 1400,
+      "y": 144
+    },
+    {
+      "kind": "device",
+      "role": "firewall",
+      "name": "router",
+      "type": "gateway",
+      "model": "Celeron J4125 \u00B7 6\u00D7 2.5GbE \u00B7 4 GiB",
+      "os": "ImmortalWrt 25.12",
+      "icons": ["router"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "wan",
+          "label": "WAN",
+          "short": "PPPoE",
+          "type": "rj45",
+          "untagged": "wan",
+          "tagged": []
+        },
+        {
+          "id": "lan1",
+          "label": "1",
+          "short": "switch",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": true,
+      "hardware": [],
+      "services": [
+        {
+          "icon": "glyph-router",
+          "name": "PPPoE",
+          "note": "WAN \u00B7 NAT"
+        },
+        {
+          "icon": "tailscale-light",
+          "name": "Tailscale",
+          "note": "subnet router \u2192 LAN"
+        },
+        {
+          "icon": "glyph-dhcp",
+          "name": "DNS \u2192 Cluster DNS",
+          "note": "LAN names \u2192 the edge"
+        }
+      ],
+      "ssids": [],
+      "overlays": ["tailnet"],
+      "id": "router",
+      "x": 984,
+      "y": 352
+    },
+    {
+      "kind": "device",
+      "role": "switch",
+      "name": "switch",
+      "type": "2.5G / 10G",
+      "model": "SKS7300-8GPY4XGS \u00B7 8\u00D7 2.5GbE \u002B 4\u00D7 10GbE SFP\u002B",
+      "icons": ["glyph-switch"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "p1",
+          "label": "1",
+          "short": "router",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        },
+        {
+          "id": "p2",
+          "label": "2",
+          "short": "LAN",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        },
+        {
+          "id": "sfp1",
+          "label": "SFP\u002B1",
+          "short": "PVE",
+          "type": "sfp",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": true,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "id": "switch",
+      "x": 983,
+      "y": 600
+    },
+    {
+      "kind": "device",
+      "role": "workstation",
+      "name": "LAN clients",
+      "type": "clients",
+      "icons": ["glyph-desktop"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "eth0",
+          "type": "rj45",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "id": "lan-clients",
+      "x": 984,
+      "y": 752
+    },
+    {
+      "kind": "device",
+      "role": "other",
+      "name": "tailnet clients",
+      "type": "clients",
+      "icons": ["glyph-phone"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "overlays": ["tailnet"],
+      "id": "tailnet-clients",
+      "x": 2040,
+      "y": 177
+    },
+    {
+      "kind": "device",
+      "role": "server",
+      "name": "pve",
+      "type": "hypervisor",
+      "os": "Proxmox VE 9.2",
+      "icons": ["proxmox"],
+      "vlan": "lan",
+      "trunk": false,
+      "ports": [
+        {
+          "id": "sfp0",
+          "label": "SFP\u002B",
+          "type": "sfp",
+          "untagged": "lan",
+          "tagged": []
+        }
+      ],
+      "showPortRow": false,
+      "hardware": [
+        {
+          "icon": "glyph-cpu",
+          "label": "CPU",
+          "value": "Intel CC150",
+          "sub": "8 cores / 16 threads \u00B7 3.5 GHz"
+        },
+        {
+          "icon": "glyph-ram",
+          "label": "MEMORY",
+          "value": "62.6 GiB"
+        },
+        {
+          "icon": "glyph-ssd",
+          "label": "SSD",
+          "value": "ZHITAI TiPlus7100 512 GB",
+          "sub": "NVMe \u00B7 every VM image"
+        },
+        {
+          "icon": "glyph-nic",
+          "label": "NETWORK",
+          "value": "1\u00D7 ConnectX-3 10GbE",
+          "sub": "2\u00D7 Intel I210 GbE"
+        },
+        {
+          "icon": "glyph-hdd",
+          "label": "HBA",
+          "value": "LSI SAS2308",
+          "sub": "passthrough \u2192 truenas"
+        },
+        {
+          "icon": "glyph-gpu",
+          "label": "GPU",
+          "value": "NVIDIA Tesla P4",
+          "sub": "passthrough \u2192 cp-1"
+        }
+      ],
+      "services": [],
+      "ssids": [],
+      "id": "pve",
+      "x": 984,
+      "y": 880,
+      "w": 712
+    },
+    {
+      "kind": "device",
+      "role": "cluster",
+      "name": "Talos cluster",
+      "type": "Talos",
+      "icons": ["kubernetes"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "members": ["cp-0", "cp-1", "cp-2"],
+      "id": "talos",
+      "x": 1760,
+      "y": 1524,
+      "w": 1256
+    },
+    {
+      "kind": "device",
+      "role": "ups",
+      "name": "ups",
+      "type": "power",
+      "model": "APC Back-UPS BK650M2",
+      "config": "USB \u2192 TrueNAS VM \u00B7 NUT",
+      "icons": ["ups"],
+      "trunk": false,
+      "ports": [],
+      "showPortRow": false,
+      "hardware": [],
+      "services": [],
+      "ssids": [],
+      "id": "ups",
+      "x": 688,
+      "y": 1802
+    }
+  ]
+}
