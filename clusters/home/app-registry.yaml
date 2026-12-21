@@ -24,8 +24,8 @@
 # Required on every app that has an HTTPRoute, ignored on the rest: `gated` (ext-auth
 # only), `sso` (no ext-auth — the app logs in itself), `native` (neither — its clients
 # cannot speak browser auth), `machine` (neither — no human, the credential is a token in
-# the URL). It renders nothing in Kubernetes: the K8s side is the `class` entry in the
-# gate's policy table (apps/opa/configmap.yaml `hosts.json`, ADR-0085), and
+# the URL). It renders nothing in Kubernetes: the K8s side is whether the name carries
+# an Ext Auth SecurityPolicy (`apps/<gated>/securitypolicy.yaml`, ADR-0091 D3), and
 # scripts/lint.py asserts the two agree — so a row that loses its `native`/`machine`
 # marking becomes an app nobody can reach.
 #
@@ -215,13 +215,14 @@ spec:
       path: apps/lanraragi
       edge: gated
       # The gate's ADMISSION (ADR-0085 D6, as amended by ADR-0091 D5): the directory groups
-      # this name lets in, checked by OPA against the ID token's `groups` claim. `auth_admins`
+      # this name lets in, checked by VoidAuth's ProxyAuth against the session's groups. `auth_admins`
       # is VoidAuth's built-in admin group — the operator's group, and the parity this
       # restores: Authelia ended in `subject: user:zhao` and Casdoor's `gate` permission was
       # `users: [people/zhao]`, so these four names admitted one person. It is NOT `autoAssign`,
-      # which is what keeps a self-registered account out of them. The same list is written in
-      # apps/opa/configmap.yaml's `hosts.json` as `groups`, and check 4c compares the two
-      # halves (`machinePaths`/`paths` the same way).
+      # which is what keeps a self-registered account out of them. The same list is the
+      # ProxyAuth Domain row's groups in VoidAuth (ADR-0091 D3) — database state, stated by
+      # the runbook (`docs/agents/commands.md`) and beyond lint's reach: this field is the
+      # declaration the runbook is held to, not half of a comparison.
       gateGroups: [auth_admins]
       deps:
         - name: edge

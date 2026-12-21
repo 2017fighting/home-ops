@@ -14,9 +14,9 @@
 #
 # `edge: machine`, NOT a Machine Hop: the credential is `PISIG_TOKEN`, sent in the plugin's
 # first `hello` FRAME (never in a URL, never an HTTP header) and compared by the relay. There
-# is no browser hop on this name, so the whole name is exempt from Ext Auth — one row
-# in the policy table (`apps/opa/configmap.yaml`) — rather than one path of it (CONTEXT.md
-# "Gate Class" vs "Machine Hop").
+# is no browser hop on this name, so the whole name is exempt from Ext Auth — no Ext
+# Auth SecurityPolicy exists for it at all (ADR-0091 D3) — rather than one path of it
+# (CONTEXT.md "Gate Class" vs "Machine Hop").
 #
 # STATELESS: every decision lives in the shared Valkey under `pisig:` (db 5 — see the ConfigMap
 # for why not the default 4), so there is no PVC, no init chown and nothing to lose on a
