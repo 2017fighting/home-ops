@@ -112,12 +112,14 @@ would keep the bot as PR author either way.
   353042097–353042102); `RyanValor` had been read-only on the last two, so a push there
   failed under its PAT exactly as it does under an unaccepted invitation.
 - **The pushing credential is a long-lived user PAT, not a one-hour installation token.**
-  Its blast radius is the repositories the account can write, narrowed by construction
-  (one invitation per repository), and its rotation is `sops edit` on
-  `apps/agent-swarm/agent-swarm-secret.sops.yaml`. A Secret change rolls nothing — the pod
-  templates carry `checksum/config` only — so a rotated PAT lands in a HelmRelease change
-  that rolls the pools, or it waits for the next one; this ADR's own row deletion is what
-  carried the first one.
+  Its blast radius is what `raenzo-bot` can reach, and on 2026-12-22 that is write on every
+  private repository but the archive — 27 invitations — behind a classic token with every
+  scope (the operator's choice, recorded so it is not read as an oversight; `repo` +
+  `workflow` is all the swarm needs, and narrowing it is a `sops edit` plus the same
+  rollout). Rotation is `sops edit` on `apps/agent-swarm/agent-swarm-secret.sops.yaml`. A
+  Secret change rolls nothing — the pod templates carry `checksum/config` only — so a new
+  PAT lands in a HelmRelease change that rolls the pools, or it waits for the next one;
+  this ADR's own row deletion is what carried the first one.
 - **ADR-0071's consequence is rewritten, not contradicted.** `GITHUB_APP_INSTALLATION_ID`
   still stays unset; it is no longer a defect. "Repairing the App probe" would re-enable the
   `gh` wrapper and the credential helper, and every repo-named call for an unlisted owner
