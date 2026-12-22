@@ -41,7 +41,7 @@ spec:
           app:
             image:
               repository: ghcr.io/immich-app/immich-server
-              tag: release@sha256:88829492f94adbfd74200408039fb0be870ebeff1c374976a55a8bfdc7f90ed0 # pin digest: a tag is not an identity — one pull resolved to a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. Bump by digest only, and move machine-learning in the same window: one upstream release, one `org.opencontainers.image.revision`.
+              tag: release@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907 # pin digest: a tag is not an identity — one pull resolved to a stale `release` (14390f3d, lacked migration 1782500000000-RestoreLivePhotoStillVisibility) -> crashloop. Bump by digest only, and move machine-learning in the same window: one upstream release, one `org.opencontainers.image.revision`.
               pullPolicy: IfNotPresent
             resources:
               requests:
