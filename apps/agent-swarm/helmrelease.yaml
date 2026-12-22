@@ -257,15 +257,16 @@ spec:
       # and the repository's own remote URL decides the author — a work checkout
       # commits as the GITLAB_EMAIL/GITLAB_NAME swarm_config rows while a personal
       # one commits as this pair. The commit lands attributed to the account rather
-      # than to an unowned address.
+      # than to an unowned address — and, because the same account's PAT opens the PR
+      # (ADR-0095), so does the squash commit GitHub writes on merge.
       #
       # ⚠️ A swarm_config ROW OF THE SAME NAME SHADOWS THESE. The entrypoint sources
       # swarm_config (exportToEnv rows) over the pod env before it configures any
       # forge, so a GITHUB_EMAIL/GITHUB_NAME row in the dashboard wins and this pair
       # is decoration; both were deleted there on 2026-12-10 for exactly that reason.
       # Keep them deleted, or move the value here and delete the row.
-      githubName: RyanValor
-      githubEmail: hello@${cluster_domain}
+      githubName: raenzo-bot
+      githubEmail: bot@${cluster_domain}
       # Inventory the bundled catalog, auto-ENABLE nothing: the zero-config schedules
       # spend magpie quota on a timer nobody has read yet. Each is one toggle later.
       seedAutomationsEnabled: false
@@ -304,10 +305,16 @@ spec:
         # and it must win: a global swarm_config row of the same name is copied over
         # process.env at boot, so the row is deleted after this merges (PR body).
         SCRIPT_EXECUTOR: quickjs
-        # The App is installed account-wide (a deliberate blast radius); per-repo
-        # installation tokens are minted for repos under this owner, and only repos
-        # registered in `swarm_repos` are actually worked on.
-        GITHUB_APP_REPO_OWNERS: 2017fighting
+        # NO GITHUB_APP_REPO_OWNERS, and no GITHUB_APP_INSTALLATION_ID either — deliberately
+        # (ADR-0095). The installation id is the decisive one: set, it passes the boot probe,
+        # installs the gh wrapper, and every repo-named call for an owner nobody listed mints
+        # that fixed installation — the bot again. A listed owner is minted for directly: the
+        # second door, for the day the installation id returns. An App token opens the PR — and
+        # authors the squash commit — as `raenzo-agent-swarm[bot]`, split from the
+        # `raenzo-bot <bot@…>` identity the commits inside the branch carry. With both
+        # unset, every `swarm-github-token` call gets 404 and falls back to `GITHUB_TOKEN`:
+        # `raenzo-bot`'s PAT pushes and opens the PR. The App stays for the webhook and the
+        # reactions; that is the only place its login shows.
         # This app's trigger label. Deliberately disjoint from the other orchestrators'
         # (`ready-for-agent` = agent-sandbox-pi, `agent:implement` = remote-agent).
         GITHUB_EVENT_LABELS: swarm-review
@@ -318,10 +325,11 @@ spec:
         # against this alias list, with no `[bot]` stripping (src/github/mentions.ts:63).
         # Without it the app reads its own assignments, reviews and PRs as human ones,
         # including the guard that stops its own review from notifying itself. The App is
-        # owned by and installed on `2017fighting`; the dedicated account `RyanValor`
-        # holds `GITHUB_TOKEN` (the PAT fallback) and posts as itself, so both logins
-        # the swarm can post under are listed.
-        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],RyanValor
+        # owned by and installed on `2017fighting` and, since ADR-0095, only receives the
+        # webhook and posts reactions; the dedicated account `raenzo-bot` (#845's `RyanValor`
+        # handed the role over on 2026-12-22) holds `GITHUB_TOKEN` and pushes every branch
+        # and opens every PR, so both logins the swarm can post under are listed.
+        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],raenzo-bot
         # The tool caches of ADR-0070, on the one directory that survives a reschedule:
         # `/home/worker` is the IMAGE's, `/workspace/personal` is the agent's own claim, so a
         # `mise install` of a project's toolchain or uv's wheel cache would otherwise be
