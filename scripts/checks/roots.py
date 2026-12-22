@@ -238,8 +238,9 @@ def build_roots(snap: Snapshot) -> list[Finding]:
 # non-manifest .yaml fails the validation pass as well as this check, not instead.
 def plain_roots(snap: Snapshot) -> list[Finding]:
     out: list[Finding] = []
-    for rel_dir, is_app in _root_inventory(snap).plain_roots:
-        kind_noun = "an app dir" if is_app else "a plain root"
+    for listing in _root_inventory(snap).plain_roots:
+        rel_dir = listing.path
+        kind_noun = "an app dir" if listing.is_app else "a plain root"
         for f in snap.files_under(rel_dir):
             base = f.name
             if base == "kustomization.yaml":
@@ -303,25 +304,24 @@ def plain_roots(snap: Snapshot) -> list[Finding]:
                     )
                 )
 
-        # Two divergences between what Flux autodetects and what this repo's tooling renders:
-        # `.yml` files and nested directories without their own kustomization.yaml.
-        for f in snap.files_under(rel_dir, ".yml"):
+        # Two divergences between what Flux autodetects and what this repo's tooling renders,
+        # taken from the renderer's ONE listing rule (`buildroots.PlainRootListing`): `.yml`
+        # files and nested directories without their own kustomization.yaml.
+        for base in listing.yml:
             out.append(
                 _find(
                     "root",
-                    f"{rel_dir}/{f.name}: .yml in {kind_noun} — Flux autodetects .yml but the "
+                    f"{rel_dir}/{base}: .yml in {kind_noun} — Flux autodetects .yml but the "
                     f"validation pass and `mise run render` glob only *.yaml, so this file "
                     f"would apply in the cluster and never be rendered offline. Rename it to "
                     f".yaml",
                 )
             )
-        for sub in snap.subdirs(rel_dir):
-            if snap.exists(f"{snap.rel(sub)}/kustomization.yaml"):
-                continue  # nested kustomization root (e.g. clusters/home/flux-system) builds itself
+        for sub in listing.subdirs:
             out.append(
                 _find(
                     "root",
-                    f"{rel_dir}/{sub.name}/: subdirectory in {kind_noun} — Flux autodetects "
+                    f"{rel_dir}/{sub}/: subdirectory in {kind_noun} — Flux autodetects "
                     f"--recursive (it would apply manifests inside), while the validation pass "
                     f"and `mise run render` list the directory flat and would ignore them. Keep "
                     f"plain roots flat",

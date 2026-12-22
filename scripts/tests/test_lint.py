@@ -3855,7 +3855,7 @@ class GitScopeTest(unittest.TestCase):
         self.assertEqual(listed_roots, set(inv.renderable_roots))
         self.assertEqual(
             set(inv.renderable_plain_roots),
-            {rel for rel, _ in inv.plain_roots if snap.files_under(rel, ".yaml")},
+            {listing.path for listing in inv.plain_roots if listing.files},
         )
 
 

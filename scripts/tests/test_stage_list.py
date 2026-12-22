@@ -215,6 +215,25 @@ class StageListTest(unittest.TestCase):
             self.assertNotIn("build resourceset", body, "the ResourceSet render needs the pass's own renders")
             self.assertNotIn("--render-all", body, "the batch render owns the scratch directory")
 
+    def test_admission_is_gated_on_manifest_records_not_the_conform_set(self) -> None:
+        """D3: an all-ciphertext tree has an empty conform set but a non-empty manifest.
+
+        The schema pass may skip a render set with no conform files (stated on stderr), but
+        admission runs whenever the manifest has at least one record — the fail-open this
+        refactor closes.
+        """
+        script = VALIDATE.read_text(encoding="utf-8")
+        self.assertIn('scripts/rendermanifest.py --count "$RDIR"', script)
+        self.assertIn('elif [ "$MANIFEST_RECORDS" -gt 0 ]; then', script)
+        self.assertIn("schema pass skipped", script)
+        marker = '\nif [ "$MANIFEST_RECORDS" -gt 0 ]; then'
+        self.assertIn(marker, script, "admission is guarded by the manifest record count")
+        admission_block = script.split(marker, 1)[1].split("\nfi", 1)[0]
+        self.assertIn('uv run --quiet --locked scripts/server-dry-run.py "$RDIR"', admission_block)
+        self.assertNotIn("renders[@]", admission_block, "admission no longer depends on the conform directory")
+        for token in ("root_of", "NNN__", "rset__"):
+            self.assertNotIn(token, script, f"{token} must not survive in validate.sh")
+
 
 class ValidateScopeTest(unittest.TestCase):
     """Pure and git-backed contract tests for `scripts/validatescope.py` (ADR-0058 D5)."""

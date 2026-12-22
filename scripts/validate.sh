@@ -37,8 +37,9 @@
 #      nproc or getconf — see detect_jobs for why not just nproc) into temp
 #      files, then ONE kubeconform pass validates them all
 #      with internal concurrency (-n) — a single process so concurrent cache
-#      writes can't race. Rendered files are named NNN__<root-path>.yaml, so the
-#      sorted output stays deterministic and maps summaries back to roots.
+#      writes can't race. Each render carries an index filename (000.yaml) beside
+#      one `manifest.json` record, so the sorted output stays deterministic and
+#      the record maps a summary back to its root (ADR-0097).
 #   3. The 2026-12-05 pass (151s -> ~50s here): (a) every YAML read goes through
 #      scripts/yamlio.py, whose libyaml loader is 5-8x faster than PyYAML's
 #      pure-Python parser — that alone took the pass to 100.6s; (b) the stage list
@@ -212,8 +213,18 @@ if ! uv run --quiet --locked scripts/buildroots.py --render-all "$RDIR" --confor
 fi
 
 # One kubeconform pass over every conformable render (internal -workers = $CONFORM_WORKERS).
-# Output lines carry the NNN__<root>.yaml filename, so | sort regroups each root's
-# details before its Summary deterministically.
+# Output lines carry the index filename (000.yaml), so | sort regroups each root's details
+# before its Summary deterministically; the manifest names the root each index came from.
+# The render's record count, not the conform directory's emptiness, gates the two offline judges:
+# an all-ciphertext tree has an empty conform set but a manifest with records, and admission
+# must still run over the full render.
+MANIFEST_RECORDS=0
+if [ -f "$RDIR/manifest.json" ]; then
+    if ! MANIFEST_RECORDS=$(uv run --quiet --locked scripts/rendermanifest.py --count "$RDIR"); then
+        fails=$((fails + 1))
+        MANIFEST_RECORDS=0
+    fi
+fi
 shopt -s nullglob
 renders=("$CDIR"/*.yaml)
 shopt -u nullglob
@@ -225,7 +236,12 @@ if [ "${#renders[@]}" -gt 0 ]; then
         -cache "$CACHE" -n "$CONFORM_WORKERS" ./*.yaml | sort); then
         fails=$((fails + 1))
     fi
+elif [ "$MANIFEST_RECORDS" -gt 0 ]; then
+    echo ":: schema pass skipped: no render in $CDIR has a document an offline judge can see" \
+        "(all withheld as SOPS ciphertext)" >&2
+fi
 
+if [ "$MANIFEST_RECORDS" -gt 0 ]; then
     # The half the offline gate cannot hold: admission. A schema is a SHAPE — it does not see a
     # CEL rule evaluated against the object that already exists, a webhook, or an immutable
     # field. On 2026-12-05 PR #519 renamed 14 `Database.spec.cluster` (a `self == oldSelf`
@@ -235,10 +251,15 @@ if [ "${#renders[@]}" -gt 0 ]; then
     # reason, the contract the audit family's `Skipped` answer set. It lives in this body, not as a
     # validate:checks row, for the two reasons .mise/config.toml gives the guardrail above:
     # it consumes the scratch directory this pass owns (no standalone form), and every row
-    # of that list is offline by contract while this one is not.
+    # of that list is offline by contract while this one is not. It is gated on the manifest
+    # having a record, so an all-ciphertext tree still reaches the live API.
     if ! uv run --quiet --locked scripts/server-dry-run.py "$RDIR" --jobs "$JOBS"; then
         fails=$((fails + 1))
     fi
+elif [ ! -f "$RDIR/manifest.json" ]; then
+    echo ":: admission skipped: $RDIR/manifest.json was not written by the render pass" >&2
+else
+    echo ":: admission skipped: $RDIR/manifest.json has no records" >&2
 fi
 
 # ---------------------------------------------------------------------------

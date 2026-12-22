@@ -9,8 +9,8 @@ and `main` sat Ready=False until #520. The PR body said "all objects pass a serv
 dry-run" — and the command that would have caught it WAS run, on ONE new file, never on the
 rendered directory. The check existed. It was not wired to the directory.
 
-So this runs it on every render validate.sh already produced (the NNN__<root>.yaml files —
-no second render), through `kubectl apply --dry-run=server`, which is the only local judge
+So this runs it on every render validate.sh already produced (the index-named files listed in
+`manifest.json` — no second render), through `kubectl apply --dry-run=server`, which is the only local judge
 of admission: CRD `x-kubernetes-validations`, webhooks, immutable fields, required-on-update.
 Verified against the exact #519 shape on 2026-12-05: a throwaway Database with a changed
 `spec.cluster` comes back `Invalid value: cluster reference is immutable after creation`.
@@ -48,23 +48,25 @@ namespace `clusters/home/app-registry.yaml` declares for the VERY ROOT this rend
 (`spec.inputs[].path` ← the row, `spec.inputs[].name` → the Namespace it renders). The pairing is
 the whole guard: it is the same commit that declares the namespace and adds the root, so nothing
 is created and nothing is assumed — and a typo stays red, because `apps/foo`'s manifests naming
-`fob` still find no row pairing `fob` with `apps/foo`. The rendered filename carries the root
-(`NNN__apps__piswitch.yaml`), so this is decided per render, in the attribution pass that already
-knows which file a refusal came from. An exempted object was NOT accepted, so the OK line counts
-it apart from the accepted ones and names it on stderr, exactly as it does ciphertext.
+`fob` still find no row pairing `fob` with `apps/foo`. Each render's identity comes from the
+pass's `manifest.json` record (ADR-0097), so this is decided per record in the attribution pass
+that already knows which render a refusal came from. An exempted object was NOT accepted, so the
+OK line counts it apart from the accepted ones and names it on stderr, exactly as it does
+ciphertext.
 
 THE EXEMPTION'S SECOND PAIRING — the Hardlink Substrate (2026-12-20). A NEW MEDIA APP has one
 object that does not live in its own root: the `media` PVC the substrate ResourceSet renders for
-it, in `NNN__rset__hardlink-substrate.yaml`. Measured on the `mdcng` deploy: the app root's four
-objects were excused and that one refusal failed the stage, so adding a media app could not push
-where a non-media app could. The substrate render has no root to pair with, so it is paired by
-MEMBERSHIP instead: a refusal from that render is excused for `<ns>` exactly when
-`clusters/home/hardlink-substrate.yaml` has a row NAMED `<ns>` AND the App Registry has a row of
-the same name — the registry row renders the Namespace, the substrate row renders the PVC into
-it, and the same commit adds both. The intersection is the guard: membership is not registration
-(CONTEXT.md › Hardlink Substrate), and a substrate name the registry does not know has no
-Namespace coming, so its refusal stays a finding. No other ResourceSet render is paired — the
-registry's own render holds every Namespace, and pairing it would excuse a typo in any of them.
+it, in the render whose manifest record is `kind: resourceset` and `name: hardlink-substrate`.
+Measured on the `mdcng` deploy: the app root's four objects were excused and that one refusal
+failed the stage, so adding a media app could not push where a non-media app could. The
+substrate record has no root to pair with, so it is paired by MEMBERSHIP instead: a refusal from
+that render is excused for `<ns>` exactly when `clusters/home/hardlink-substrate.yaml` has a row
+NAMED `<ns>` AND the App Registry has a row of the same name — the registry row renders the
+Namespace, the substrate row renders the PVC into it, and the same commit adds both. The
+intersection is the guard: membership is not registration (CONTEXT.md › Hardlink Substrate), and
+a substrate name the registry does not know has no Namespace coming, so its refusal stays a
+finding. No other ResourceSet render is paired — the registry's own render holds every
+Namespace, and pairing it would excuse a typo in any of them.
 
 CRDs the cluster does not have installed are reported by the API as `no matches for kind`;
 those are a FINDING, not a skip — a root that declares a kind nothing installs would fail
@@ -86,6 +88,7 @@ relying on. The cost is one discovery round-trip per worker, in parallel.
 
 Usage: uv run scripts/server-dry-run.py <rendered-dir> [--kubectl PATH] [--jobs N]
 Exit:   0 ok or skipped — 1 the API rejected at least one object — 2 cannot run
+       (including a missing or unparseable `<rendered-dir>/manifest.json`)
 """
 
 from __future__ import annotations
@@ -93,6 +96,7 @@ from __future__ import annotations
 import argparse
 import collections
 from collections.abc import Collection
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import os
@@ -109,6 +113,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from outcome import Outcome, emit, run_cli  # noqa: E402
 from manifests import yaml as require_yaml  # noqa: E402
 import rendereddocs  # noqa: E402
+import rendermanifest  # noqa: E402
 import reporead  # noqa: E402
 
 PROGRAM = "server-dry-run"
@@ -117,9 +122,10 @@ PROGRAM = "server-dry-run"
 REPOSITORY = pathlib.Path(__file__).resolve().parent.parent
 # The Hardlink Substrate's ResourceSet — the ONE render without a root that the exemption pairs
 # (see "THE EXEMPTION'S SECOND PAIRING" in the module docstring). Its membership rows are the
-# apps whose `media` PVC it renders, one namespace each.
+# apps whose `media` PVC it renders, one namespace each. It is identified by its manifest
+# record (`kind == "resourceset"`, `name == "hardlink-substrate"`), never by its filename.
 SUBSTRATE = "clusters/home/hardlink-substrate.yaml"
-SUBSTRATE_RENDER = "rset__hardlink-substrate.yaml"
+SUBSTRATE_NAME = "hardlink-substrate"
 # The key `registry_declarations` files the substrate's membership under: NOT a root path (no row
 # points at it), and bracketed so it can never collide with one. `declared_for` recognises it.
 SUBSTRATE_KEY = "<substrate>"
@@ -241,22 +247,6 @@ def _apply(
     return rc, [line for line in lines if WARNING not in line], lines, ""
 
 
-def root_of(render: pathlib.Path) -> str | None:
-    """The build root a render was made from (buildroots.py's naming), or None when it is not one.
-
-    `039__apps__piswitch.yaml` -> `apps/piswitch`, and a nested root keeps its slashes
-    (`001__infrastructure__database__cnpg-reaper.yaml`). Two shapes have no root: the ResourceSet
-    renders (`NNN__rset__<name>.yaml` — they ARE the registry, so they can never be the root a row
-    points at) and any name that does not carry the `NNN__` index prefix. None of them is an
-    error: it only means no row can be paired with the render, so nothing is exempted.
-    """
-    stem = render.name.removesuffix(".yaml")
-    prefix, sep, rest = stem.partition("__")
-    if not sep or not prefix.isdigit() or rest.startswith("rset__"):
-        return None
-    return rest.replace("__", "/")
-
-
 def registry_declarations(repo: pathlib.Path) -> tuple[dict[str, frozenset[str]], str | None]:
     """`root path -> the namespaces the App Registry declares for it`, plus why it was not read.
 
@@ -310,20 +300,23 @@ def registry_declarations(repo: pathlib.Path) -> tuple[dict[str, frozenset[str]]
     return declared, None
 
 
-def declared_for(render: pathlib.Path, declarations: dict[str, Collection[str]]) -> frozenset[str]:
-    """The namespaces the registry declares for THIS render's root — the exemption's whole scope.
+def declared_for(
+    record: rendermanifest.Record, declarations: dict[str, Collection[str]]
+) -> frozenset[str]:
+    """The namespaces the registry declares for THIS render's record — the exemption's whole scope.
 
-    Two pairings and no more: an app root (`NNN__apps__<app>.yaml`) by its row's `path`, and the
-    substrate render (`NNN__rset__hardlink-substrate.yaml`) by membership ∩ registration under
-    `SUBSTRATE_KEY`. Every other ResourceSet render has no root and no pairing, so it returns
-    nothing — the registry's own render above all.
+    Two pairings and no more: a root record by its `root` path, and the substrate record
+    (`kind: resourceset`, `name: hardlink-substrate`) by membership ∩ registration under
+    `SUBSTRATE_KEY`. Every other ResourceSet record has no root and no pairing, so it returns
+    nothing — the registry's own record above all.
     """
-    if render.name.endswith(SUBSTRATE_RENDER):
-        return frozenset(declarations.get(SUBSTRATE_KEY, ()))
-    root = root_of(render)
-    if root is None:
+    if record.is_resourceset:
+        if record.name == SUBSTRATE_NAME:
+            return frozenset(declarations.get(SUBSTRATE_KEY, ()))
         return frozenset()
-    return frozenset(declarations.get(root, ()))
+    if record.root is None:
+        return frozenset()
+    return frozenset(declarations.get(record.root, ()))
 
 
 def _exempted(line: str, declared: Collection[str]) -> str | None:
@@ -382,13 +375,14 @@ def _attributed(
 def _attribute(
     bundle: Bundle,
     *,
+    records: Mapping[str, rendermanifest.Record],
     kubectl: str,
     cwd: pathlib.Path,
     cache_root: pathlib.Path,
     declarations: dict[str, Collection[str]] | None = None,
     runner=_run_kubectl_apply,
-) -> tuple[list[str], list[tuple[str, str]]]:
-    """Re-run a refused bundle one render at a time, so each refusal names its file.
+) -> tuple[list[str], list[tuple[rendermanifest.Record, str]]]:
+    """Re-run a refused bundle one render at a time, so each refusal names its record.
 
     The happy path never gets here, which is the whole reason the pass can afford to send several
     renders per invocation: attribution costs a second pass, and only on a red — where a developer
@@ -396,16 +390,18 @@ def _attribute(
     reported instead (a flake is still a finding, never a pass).
 
     Returns the same two halves `_attributed` does, gathered over the bundle's renders: the findings
-    name their render, and each excused namespace is paired with the render that asked for it (#576).
+    name their render's record, and each excused namespace is paired with the record that asked for
+    it (#576).
     """
     findings: list[str] = []
-    excused: list[tuple[str, str]] = []
+    excused: list[tuple[rendermanifest.Record, str]] = []
     declared = declarations if declarations is not None else {}
 
     def _one(item: tuple[pathlib.Path, tuple[dict, ...]]) -> tuple[list[str], list[str]]:
         path, docs = item
+        record = records[path.name]
         rc, refusals, lines, reason = _apply(docs, kubectl=kubectl, cwd=cwd, cache_root=cache_root, runner=runner)
-        return _attributed(path.name, rc, refusals, lines, reason, declared_for(path, declared))
+        return _attributed(record.label, rc, refusals, lines, reason, declared_for(record, declared))
 
     # In parallel, because this is a second pass over work the bundle already did once: serial, a
     # red at `--jobs 1` cost 73s against the 27s a green takes (measured 2026-12-06), and the
@@ -413,7 +409,7 @@ def _attribute(
     with ThreadPoolExecutor(max_workers=max(1, min(len(bundle.renders), MAX_WORKERS))) as pool:
         for (path, _docs), (lines, namespaces) in zip(bundle.renders, pool.map(_one, bundle.renders)):
             findings.extend(lines)
-            excused.extend((path.name, namespace) for namespace in namespaces)
+            excused.extend((records[path.name], namespace) for namespace in namespaces)
     return findings, excused
 
 
@@ -437,6 +433,14 @@ def dry_run(
     else:
         registry_problem = None
 
+    # The render's identity is the pass's manifest record, never its filename (ADR-0097). A
+    # missing or unparseable manifest is "cannot run", not a pass with the exemption off.
+    try:
+        manifest = rendermanifest.read(cwd)
+    except rendermanifest.ManifestError as err:
+        return Outcome.could_not_look(str(err))
+    records = {record.file: record for record in manifest}
+
     if not renders:
         # Exit 2, not 1: nothing was judged, and "nothing to judge" is a fact about the
         # DIRECTORY this was handed, not about the cluster. The family's rule for an empty
@@ -445,6 +449,19 @@ def dry_run(
         return Outcome.could_not_look(
             f"no renders found under {cwd} — pass the directory validate.sh wrote, not an empty one"
         )
+    names = {path.name for path in renders}
+    unrecorded = sorted(names - set(records))
+    failed_present = sorted(name for name in names if name in records and records[name].failure is not None)
+    missing = sorted(record.file for record in manifest if record.failure is None and record.file not in names)
+    if unrecorded or failed_present or missing:
+        parts = []
+        if unrecorded:
+            parts.append(f"unrecorded render(s): {', '.join(unrecorded)}")
+        if failed_present:
+            parts.append(f"file(s) present for failed record(s): {', '.join(failed_present)}")
+        if missing:
+            parts.append(f"missing render file(s): {', '.join(missing)}")
+        return Outcome.could_not_look(f"manifest and renders disagree under {cwd} — {'; '.join(parts)}")
 
     # Partition first, so one ciphertext document never turns into a kubectl error, and so
     # the OK line can say how much was actually judged. The rule itself lives in `rendereddocs`,
@@ -469,7 +486,7 @@ def dry_run(
     if not judged:
         return Outcome.skip(
             "every document in the renders is SOPS ciphertext; nothing is judgeable off-cluster",
-            notes=sorted(f"{p.name}: {n} ciphertext doc(s)" for p, n in skipped.items()),
+            notes=sorted(f"{records[p.name].label}: {n} ciphertext doc(s)" for p, n in skipped.items()),
         )
 
     # Bundles, not renders: one invocation per worker, each carrying whole renders. See
@@ -477,7 +494,7 @@ def dry_run(
     workers = max(1, min(jobs, MAX_WORKERS, len(judged)))
     bundles = _bundles(judged, workers)
     refused: list[str] = []
-    excused: list[tuple[str, str]] = []
+    excused: list[tuple[rendermanifest.Record, str]] = []
     total = 0
     with tempfile.TemporaryDirectory(prefix="dry-run-kubecache-") as cache_root:
         cache = pathlib.Path(cache_root)
@@ -500,7 +517,13 @@ def dry_run(
             # explained by the registry row this same commit adds, so the bundle's raw line must
             # not be reported over it.
             findings, namespaces = _attribute(
-                bundle, kubectl=kubectl, cwd=cwd, cache_root=cache, declarations=declarations, runner=runner
+                bundle,
+                records=records,
+                kubectl=kubectl,
+                cwd=cwd,
+                cache_root=cache,
+                declarations=declarations,
+                runner=runner,
             )
             refused.extend(findings)
             excused.extend(namespaces)
@@ -520,23 +543,28 @@ def dry_run(
             "the offline gate cannot see them",
         )
     counts = collections.Counter(excused)
-    notes = sorted(f"{p.name}: {n} ciphertext doc(s) skipped (SOPS; Flux decrypts in-cluster)" for p, n in skipped.items())
+    notes = sorted(
+        f"{records[p.name].label}: {n} ciphertext doc(s) skipped (SOPS; Flux decrypts in-cluster)"
+        for p, n in skipped.items()
+    )
     if registry_problem is not None:
         notes.append(f"{registry_problem} — no new-app namespace exemption applied")
     # Named per render AND namespace, so the reader can see what the OK line is counting: these
     # objects were refused for a namespace that exists in this commit and not yet in the cluster.
     notes.extend(
-        f"{render}: {count} object(s) judged against namespace {namespace!r} — "
+        f"{record.label}: {count} object(s) judged against namespace {namespace!r} — "
         + (
             f"{SUBSTRATE} names it as a member AND {reporead.APP_REGISTRY} declares its Namespace, "
             "both in the same commit (the registry's Namespace step creates it; the substrate's PVC "
             "waits for it)"
-            if render.endswith(SUBSTRATE_RENDER)
+            if record.is_resourceset and record.name == SUBSTRATE_NAME
             else f"{reporead.APP_REGISTRY} declares it for this root in the same commit "
             "(its Namespace step creates it)"
         )
         + "; the object itself was not accepted, only unblocked from this one refusal"
-        for (render, namespace), count in sorted(counts.items())
+        for (record, namespace), count in sorted(
+            counts.items(), key=lambda item: (item[0][0].file, item[0][1])
+        )
     )
     return Outcome.clean(
         f"OK ({total - sum(counts.values())} object(s) across {len(judged)} render(s) accepted by the live API"
@@ -556,7 +584,7 @@ def main(
     declarations: dict[str, Collection[str]] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog=PROGRAM, description=__doc__.split("\n\n")[0])
-    parser.add_argument("rendered_dir", type=pathlib.Path, help="the NNN__<root>.yaml directory validate.sh wrote")
+    parser.add_argument("rendered_dir", type=pathlib.Path, help="the renders directory buildroots.py wrote (with manifest.json)")
     parser.add_argument("--kubectl", default=os.environ.get("KUBECTL", "kubectl"))
     # `$JOBS` is validate.sh's one parallelism knob; `mise run validate:server-dry-run` passes
     # no job count at all, so the default has to come from the environment as well.

@@ -77,6 +77,7 @@ from typing import TextIO
 import yaml
 import yamlio
 import rendereddocs
+import rendermanifest
 import clusterdomain
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
@@ -95,11 +96,29 @@ class BuildRootsError(Exception):
 
 
 @dataclass(frozen=True)
+class PlainRootListing:
+    """One plain root's files as Flux autodetects them, and what the offline pass renders.
+
+    THE ONE SPELLING of the listing rule. Flux applies every direct `*.yaml` and `*.yml` and
+    recurses into subdirectories without their own `kustomization.yaml`; the offline renderer
+    lists the direct `*.yaml` flat. `files` is what it renders, and `yml` / `subdirs` are what
+    Flux would apply that it cannot render — check 10b reports those from THIS record too, so
+    the `.yml` and nested-subdirectory consequence is decided here, once.
+    """
+
+    path: str
+    is_app: bool
+    files: tuple[str, ...]
+    yml: tuple[str, ...] = ()
+    subdirs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RootInventory:
     """Classified build roots and ResourceSets for one repository state."""
 
     kustomization_roots: tuple[str, ...]
-    plain_roots: tuple[tuple[str, bool], ...]
+    plain_roots: tuple[PlainRootListing, ...]
     renderable_plain_roots: tuple[str, ...]
     resourcesets: tuple[str, ...] = ()
     # One plain root's direct TRACKED `*.yaml` file names. `--render-all` synthesizes from this
@@ -211,11 +230,31 @@ def classify_roots(
         if any(name.endswith((".yaml", ".yml")) for name in direct_files.get(rel_dir, ())):
             plain_entries.append((rel_dir, False))
 
-    renderable_plain = tuple(
-        rel_dir
-        for rel_dir, _ in plain_entries
-        if "kustomization.yaml" not in direct_files.get(rel_dir, ()) and direct_yaml_files.get(rel_dir)
+    # The one plain-root listing rule: direct *.yaml files are what the offline pass renders,
+    # while direct *.yml files and immediate subdirectories without their own kustomization.yaml
+    # are what Flux applies that the flat *.yaml listing misses. Check 10b consumes this record,
+    # so the consequence (.yml and nested dirs are lint errors) is stated here and nowhere else.
+    all_dirs = set(direct_files)
+    plain_listings = tuple(
+        PlainRootListing(
+            path=rel_dir,
+            is_app=is_app,
+            files=tuple(sorted(direct_yaml_files.get(rel_dir, ()))),
+            yml=tuple(
+                sorted(name for name in direct_files.get(rel_dir, ()) if name.endswith(".yml"))
+            ),
+            subdirs=tuple(
+                sorted(
+                    pathlib.PurePosixPath(other).name
+                    for other in all_dirs
+                    if pathlib.PurePosixPath(other).parent == pathlib.PurePosixPath(rel_dir)
+                    and "kustomization.yaml" not in direct_files.get(other, ())
+                )
+            ),
+        )
+        for rel_dir, is_app in plain_entries
     )
+    renderable_plain = tuple(listing.path for listing in plain_listings if listing.files)
     # EVERY directory carrying a kustomization.yaml, whatever its kind: a Component is not a build
     # root of its own, but its tree is still not the enclosing root's to judge, exactly as a nested
     # root's is not — so both are what a root's own boundary excludes.
@@ -234,10 +273,10 @@ def classify_roots(
     }
     return RootInventory(
         kustomization_roots=tuple(sorted(set(kustomization_dirs))),
-        plain_roots=tuple(plain_entries),
+        plain_roots=plain_listings,
         renderable_plain_roots=renderable_plain,
         resourcesets=tuple(matched_resourcesets),
-        plain_files={rel_dir: tuple(sorted(names)) for rel_dir, names in direct_yaml_files.items()},
+        plain_files={listing.path: listing.files for listing in plain_listings},
         nested_roots=nested_roots,
     )
 
@@ -547,13 +586,18 @@ def check_namespaces(text: str, render: str) -> Namespaces:
 
 @dataclass(frozen=True)
 class Rendered:
-    """One root's render: the file it landed in, and what the pass learned from it.
+    """One root's render: its manifest record, and what the pass learned from it.
 
     `failure` and `namespaces` are mutually exclusive by construction — a root that failed never
     reached the guardrail — which is why the failure carries the header its block is printed under.
+    The render's identity lives in the manifest (`file`, `kind`, `root`/`name`); the filename is
+    only its index in the pass.
     """
 
-    name: str
+    file: str
+    kind: str
+    root: str | None = None
+    name: str | None = None
     failure: str | None = None
     header: str = ""
     namespaces: Namespaces = Namespaces(0)
@@ -563,20 +607,49 @@ class Rendered:
     conform: str = ""
     withheld: int = 0
 
+    def record(self) -> rendermanifest.Record:
+        """The manifest record this render contributes, in render order."""
+        return rendermanifest.Record(
+            file=self.file,
+            kind=self.kind,
+            root=self.root,
+            name=self.name,
+            conform=self.file if self.conform else None,
+            failure=self.header if self.failure is not None else None,
+        )
 
-def _rendered_ok(name: str, stdout: str, *, want_conform: bool) -> Rendered:
+
+def _rendered_ok(
+    label: str,
+    stdout: str,
+    *,
+    file: str,
+    kind: str,
+    root: str | None = None,
+    name: str | None = None,
+    want_conform: bool,
+) -> Rendered:
     """Parse one successful render once for both the namespace guardrail and `--conform-out`.
 
     When nothing in the stream was withheld (`judged.dropped == 0`), reuse `stdout` verbatim
     instead of re-serializing every clean manifest through pure-Python `yaml.safe_dump`.
+    `label` is what the findings name: the root path or the ResourceSet file, never the render
+    index that is the only thing the filename carries.
     """
-    docs = _parse_render(stdout, name)
-    namespaces = check_namespaces_docs(docs, name)
+    docs = _parse_render(stdout, label)
+    namespaces = check_namespaces_docs(docs, label)
     if not want_conform:
-        return Rendered(name=name, namespaces=namespaces)
-    judged = rendereddocs.judgeable(docs)
-    conform = stdout if judged.dropped == 0 else rendereddocs.dump_stream(judged.kept)
-    return Rendered(name=name, namespaces=namespaces, conform=conform, withheld=judged.ciphertext)
+        return Rendered(file=file, kind=kind, root=root, name=name, namespaces=namespaces)
+    conform = rendereddocs.conform_text(docs, stdout)
+    return Rendered(
+        file=file,
+        kind=kind,
+        root=root,
+        name=name,
+        namespaces=namespaces,
+        conform=conform.text,
+        withheld=conform.withheld,
+    )
 
 
 def _write_failure(err: TextIO, header: str, stderr: str) -> None:
@@ -597,12 +670,13 @@ def render_all(
 ) -> int:
     """Discover tracked build roots and ResourceSets, render them to `out_dir`, and check namespaces.
 
-    Successful renders land as `NNN__<root-path>.yaml` (kustomization/plain roots) and
-    `NNN__rset__<name>.yaml` (ResourceSets). Any failing root omits partial output, prints its
-    attributed error to `err_stream` (default stderr), and makes this function return `1` — and so
-    does any namespace finding, because a render that Flux's apply will reject is not a pass. One
-    scratch directory, one parse per file, one process: the guardrail's findings name the render
-    file they came from, which is what a reader needs to find the source.
+    Successful renders land as `NNN.yaml` and each root's identity is one `manifest.json` record:
+    the source `root` path or ResourceSet `name`, its `kind`, the `conform` file the schema pass
+    may read, and the `failure` header when a render failed and left no file. Any failing root
+    omits partial output, prints its attributed error to `err_stream` (default stderr), and makes
+    this function return `1` — and so does any namespace finding, because a render that Flux's
+    apply will reject is not a pass. One scratch directory, one parse per file, one process: the
+    guardrail's findings name the root they came from.
 
     `conform_dir` writes the same renders a SECOND time with the documents no offline judge can
     see withheld (`rendereddocs`): the kubeconform pass reads that directory. Without it the
@@ -633,8 +707,8 @@ def render_all(
 
     def _run_root(item: tuple[int, str]) -> Rendered:
         idx, rel = item
-        name = f"{idx:03d}__{rel.replace('/', '__')}.yaml"
-        out_path = out_dir / name
+        file = f"{idx:03d}.yaml"
+        out_path = out_dir / file
         # The FILES come from the index for a plain root, not from the disk: a stray untracked
         # manifest beside an app is not what Flux applies, so it is not what this pass renders or
         # judges (`.gitignore`d scratch included).
@@ -645,14 +719,27 @@ def render_all(
         )
         if rc != 0:
             out_path.unlink(missing_ok=True)
-            return Rendered(name=name, failure=stderr, header=f":: {rel} — kustomize build FAILED")
+            return Rendered(
+                file=file,
+                kind=rendermanifest.ROOT,
+                root=rel,
+                failure=stderr,
+                header=f":: {rel} — kustomize build FAILED",
+            )
         # Substituted BEFORE the namespace guardrail and the conform copy read it: both judge
         # the bytes Flux would apply, and an un-substituted `hostname: x.${cluster_domain}` is
         # not merely unjudgeable, it is refused by the API server (`$`/`{` are not host name
         # characters). See `scripts/clusterdomain.py` for why the token never reaches a file.
         stdout = clusterdomain.substitute(stdout, domain)
         out_path.write_text(stdout, encoding="utf-8")
-        return _rendered_ok(name, stdout, want_conform=conform_dir is not None)
+        return _rendered_ok(
+            rel,
+            stdout,
+            file=file,
+            kind=rendermanifest.ROOT,
+            root=rel,
+            want_conform=conform_dir is not None,
+        )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         rendered = list(pool.map(_run_root, enumerate(roots)))
@@ -669,19 +756,35 @@ def render_all(
 
     idx = len(roots)
     for rset in rsets:
-        name = f"{idx:03d}__rset__{pathlib.PurePosixPath(rset).stem}.yaml"
+        file = f"{idx:03d}.yaml"
+        name = pathlib.PurePosixPath(rset).stem
         idx += 1
-        out_path = out_dir / name
+        out_path = out_dir / file
         rc, stdout, stderr = render_resourceset(root / rset, flux_operator=flux_operator)
         if rc != 0:
             out_path.unlink(missing_ok=True)
             rendered.append(
-                Rendered(name=name, failure=stderr, header=f":: {rset} — ResourceSet render FAILED")
+                Rendered(
+                    file=file,
+                    kind=rendermanifest.RESOURCESET,
+                    name=name,
+                    failure=stderr,
+                    header=f":: {rset} — ResourceSet render FAILED",
+                )
             )
             continue
         stdout = clusterdomain.substitute(stdout, domain)
         out_path.write_text(stdout, encoding="utf-8")
-        rendered.append(_rendered_ok(name, stdout, want_conform=conform_dir is not None))
+        rendered.append(
+            _rendered_ok(
+                rset,
+                stdout,
+                file=file,
+                kind=rendermanifest.RESOURCESET,
+                name=name,
+                want_conform=conform_dir is not None,
+            )
+        )
 
     failures = [(r.header, r.failure or "") for r in rendered if r.failure is not None] + failures
     warnings = [line for r in rendered for line in r.namespaces.warnings]
@@ -698,13 +801,17 @@ def render_all(
             withheld += r.withheld
             if r.failure is not None or not r.conform:
                 continue
-            (conform_dir / r.name).write_text(r.conform, encoding="utf-8")
+            (conform_dir / r.file).write_text(r.conform, encoding="utf-8")
             wrote += 1
         print(
             f":: conform: {wrote} render(s) for the schema pass, {withheld} ciphertext document(s) "
             "withheld (no schema exists for a kind that is ciphertext)",
             flush=True,
         )
+
+    # The ONE statement of every render's identity (ADR-0097): beside the renders, in the same
+    # order they were produced. Written even on failures so a failed root still has a record.
+    rendermanifest.write(out_dir, (r.record() for r in rendered))
 
     for header, stderr in failures:
         _write_failure(err, header, stderr)

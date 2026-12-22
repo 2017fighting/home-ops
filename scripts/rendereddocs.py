@@ -105,6 +105,32 @@ def dump_stream(documents: Iterable[Any]) -> str:
     return "".join(yaml.safe_dump(doc, sort_keys=False, explicit_start=True) for doc in documents)
 
 
+@dataclass(frozen=True)
+class Conform:
+    """What the schema pass may read for one render, from already-parsed documents.
+
+    `text` is empty when nothing was judgeable, which the manifest states as `conform: null`.
+    `withheld` counts ciphertext documents only; a stray non-mapping is counted separately by
+    `judgeable` and is the renderer's own finding.
+    """
+
+    text: str
+    withheld: int = 0
+
+
+def conform_text(documents: Iterable[Any], stdout: str) -> Conform:
+    """The conform half of one render, without re-parsing `stdout`.
+
+    `buildroots` has the parsed documents already (for the namespace guardrail), so this takes
+    them alongside the raw text: when nothing was dropped, `stdout` is reused verbatim rather
+    than re-serializing every clean manifest through pure-Python `yaml.safe_dump`.
+    """
+    judged = judgeable(documents)
+    if judged.dropped == 0:
+        return Conform(text=stdout, withheld=judged.ciphertext)
+    return Conform(text=dump_stream(judged.kept), withheld=judged.ciphertext)
+
+
 def judgeable_text(text: str) -> tuple[str, Judgeable]:
     """The same split for a render's TEXT, answering the judgeable half as YAML again.
 
