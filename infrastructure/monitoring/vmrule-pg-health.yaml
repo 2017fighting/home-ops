@@ -1,6 +1,8 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
-# pg's health: cgroup OOM, instance availability, primary presence, memory headroom.
+# pg's health: cgroup OOM, instance availability, primary presence, memory headroom, and the
+# one state that is neither broken nor finished — a `supervised` rollout parked in front of
+# the primary (rule 6).
 #
 # WHY THIS FILE EXISTS. On 2026-12-19T04:58:56Z the CNPG primary pg-1 was OOMKilled at
 # its 1Gi limit and CNPG failed over to pg-2. Nothing alerted — not then, not in the 80
@@ -27,6 +29,13 @@
 #       pg-1 = 1, pg-2 = 1; pg-1 read 0 at exactly 05:00Z and 1 again at 05:01Z
 #     cnpg_pg_replication_in_recovery{namespace,pod,container}   NO `cluster` label
 #       pg-1 = 1 (replica), pg-2 = 0 (primary)
+#     cnpg_collector_manual_switchover_required{namespace,pod,container,endpoint,instance,job}
+#       NO `cluster` label either. Queried 2026-12-22 over that day's rollout, and it is
+#       the shape rule 6 rests on: 1 on pg-2 from ~02:03Z until the 03:04:54Z promote, 0 on
+#       pg-1 throughout, 0 on both afterwards. The 1 sits on the pod holding the OLD spec —
+#       the former primary — so the label names the instance to REPLACE, not to promote. The
+#       pod IP inside `instance` changes with the promote (10.244.1.102 → 10.244.1.130), so
+#       a series boundary lands mid-incident and the old one's last sample is the 1.
 #     container_memory_usage_bytes{namespace,pod,container,node}
 #       the cgroup total, page cache included: pg-2/postgres = 931.2 MiB at 06:15Z, and
 #       on pg-1 as primary, against the 1024 MiB limit, ≥ 0.98 of the limit only from
@@ -57,10 +66,12 @@
 #       `cluster_spec_snapshot_owner`, i.e. policy, never the Cluster's status
 #       conditions. "Cluster is healthy" is therefore not available from KSM, which is
 #       why the availability rules below are built on cnpg_collector_up instead.
-#     cnpg_collector_fencing_on / nodes_used / manual_switchover_required /
-#       replicas_diverged — all exist and all read their healthy value (0 / 2 / 0 / 0),
-#       so they are available if a rule ever needs them, but none of them distinguishes
-#       the incident above. Noted, not used, to keep the group small.
+#     cnpg_collector_fencing_on / nodes_used / replicas_diverged — all exist and all read
+#       their healthy value (0 / 2 / 0), so they are available if a rule ever needs them,
+#       but none of them distinguishes the incident above. Noted, not used, to keep the
+#       group small. A fourth series sat in this list until 2026-12-22:
+#       `manual_switchover_required` is not the OOM either, but it is the one of the four
+#       that distinguishes a DIFFERENT state nobody was watching — rule 6.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -269,3 +280,44 @@ spec:
             summary: "{{ $labels.pod }} working set is above 70% of its memory limit for 30m"
             description: >-
               The postgres container of {{ $labels.pod }} has held a working set above 70% of its cgroup memory limit for 30m. That is demand, not page cache: in the 90 minutes before the 2026-12-19 kill pg-1's working set peaked at 716.91 MiB, exactly 0.700 of its 1Gi limit, and the last scrape before the OOM read 688.2 MiB of working set with 318.6 MiB of cache on top. Compare `container_memory_working_set_bytes` with `container_memory_usage_bytes` on the same pod before acting — a widening usage gap over a flat working set is cache and belongs to CNPGOOMKilled, not here — then look for what grew: the backup window, `pg_stat_statements` through a read-only login (the swarm's service account cannot exec into this pod; a human operator can run `kubectl -n {{ $labels.namespace }} exec {{ $labels.pod }} -- psql -U postgres -c 'select * from pg_stat_activity where state <> $$idle$$'`).
+
+        # ── 6. A `supervised` rollout is parked in front of the primary ──────────
+        #
+        # `primaryUpdateStrategy: supervised` (cluster-pg.yaml) is a deliberate trade: a
+        # spec change updates the replicas and then WAITS, so the one step that stops the
+        # primary is a decision instead of a side effect of editing a manifest. What it
+        # costs is this state — the Cluster reads `Cluster in healthy state`, every
+        # instance is up, pg accepts writes, and the rollout is simply unfinished. No
+        # other rule in this file can see it: `collector_up` is 1 on both, `in_recovery`
+        # is 1/0 exactly as in health, and the memory rules are silent. On 2026-12-22 it
+        # lasted 61 minutes (image merged 02:00Z, replica on it 02:03Z, promote
+        # 03:04:54Z) and nothing alerted, because nothing was watching for it.
+        #
+        # `cnpg_collector_manual_switchover_required` is that state itself, not a symptom
+        # of one (CNPG exporter: "1 if a manual switchover is required"). Measured across
+        # the rollout that produced this rule: 0 while the replicas were still rolling, 1
+        # on the pod holding the OLD spec for the entire wait, 0 again on both instances
+        # after the promote. So the label names the instance to REPLACE — the argument of
+        # `kubectl cnpg promote` is the other one; the runbook is docs/agents/commands.md
+        # › "A `supervised` rollout is waiting for you".
+        #
+        # No `max()`/`count()`: only one instance reports 1 at a time, and aggregating
+        # would drop the pod label that makes the annotation actionable (the opposite of
+        # rule 3, whose comparison carries no labels to keep).
+        #
+        # 15m matches rule 2's window and is a tolerance, not a threshold: the series is 0
+        # for the ~2 minutes a merge spends rolling the replicas, then 1 until a human
+        # acts, while the switchover itself takes seconds. Warning rather than critical
+        # for the same reason it is not an outage — what is at stake is an instance still
+        # running the old image.
+        - alert: CNPGManualSwitchoverRequired
+          expr: >-
+            cnpg_collector_manual_switchover_required{namespace="database"} > 0
+
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "CNPG cluster pg is parked waiting for a switchover ({{ $labels.pod }} holds the old spec)"
+            description: >-
+              {{ $labels.pod }} has reported `cnpg_collector_manual_switchover_required = 1` for 15m: CNPG's `supervised` primary update has moved the replicas onto the new spec and is waiting in front of the primary, which is still running the old one. pg is healthy and writable — this is an unfinished rollout, not an outage, and it stays unfinished until someone runs a command. Confirm the phase with `kubectl -n database get cluster pg -o jsonpath='{.status.phase}'` (expect `Waiting for user action`) and the whole picture with `kubectl cnpg status pg -n database`, then read both images with `kubectl -n database get pods -l cnpg.io/cluster=pg -o custom-columns='NAME:.metadata.name,IMAGE:.spec.containers[0].image'` — the instance on the NEW image is the one to promote, and it is NOT {{ $labels.pod }}. Run `kubectl cnpg promote pg <that-replica> -n database` and stop there: the operator rolls the former primary as an ordinary replica, no second command. Do not substitute `kubectl cnpg restart` — after an image change only the switchover completes the rollout. Full runbook: docs/agents/commands.md › "A `supervised` rollout is waiting for you".

@@ -29,7 +29,7 @@ ruff = "0.17.8"       # python linter (lefthook pre-commit + the validate:ruff s
 # hook, the CI stage, an editor — inherits THAT instead of whatever a bump brings.
 talos = "1.14.5"     # talosctl — one minor ahead of live 1.13.5 during the upgrade window (2026-10-31)
 terraform = "1.17.3"
-uv = "0.14.0"       # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in deps.uv (#537)
+uv = "0.14.0"        # the one python env: pyproject.toml + uv.lock at the root, `uv sync` in deps.uv (#537)
 yamllint = "1.38.0"  # semantic YAML lint (lefthook pre-commit `yaml-lint`, config: .yamllint)
 flux2 = "2.10.2"     # provides `flux`
 # NOT the same binary as flux2: this is the one that renders ResourceSet
@@ -37,6 +37,25 @@ flux2 = "2.10.2"     # provides `flux`
 # now runs on clusters/home/*.yaml. `flux build` has no resourceset subcommand.
 flux-operator = "0.65.0"
 zizmor = "1.33.1"
+# `kubectl cnpg` — the CNPG kubectl plugin, and a PREREQUISITE rather than a
+# convenience: `primaryUpdateStrategy: supervised`
+# (infrastructure/database/cnpg-cluster/cluster-pg.yaml) parks every image/resource/
+# operator rollout in front of the primary until `kubectl cnpg promote` runs, so without
+# this pin the runbook in docs/agents/commands.md cannot be executed at all.
+#
+# The aqua path IS the tool name: mise's registry carries no `kubectl-cnpg` short name
+# for it (`mise registry kubectl-cnpg` → "tool not found in registry", verified
+# 2026-12-22 — the kubectl family there is kubectl, -convert, -kots, -kuttl, -rolesum),
+# so "fixing" this into a bare name breaks `mise install`. Renovate does read the aqua
+# form (`--dry-run=extract` yields depName `aqua:cloudnative-pg/cloudnative-pg/kubectl-cnpg`,
+# datasource github-tags on cloudnative-pg/cloudnative-pg), so the toolchain group keeps
+# it current.
+#
+# 1.31.0 = the operator's version in infrastructure/database/cnpg/helmrelease.yaml, and
+# NOTHING enforces that equality: upstream asks for "the same or newer release than your
+# CloudNativePG operator", so this may ride ahead of the operator when the automerge
+# group moves first — a plugin LAGGING behind the operator's CRD is the case to avoid.
+"aqua:cloudnative-pg/cloudnative-pg/kubectl-cnpg" = "1.31.0"
 
 # [env] deliberately empty: kubeconfig/talosconfig stay wherever they are
 # today (decision 2026-09-09 — repo-local files would break kubectl on

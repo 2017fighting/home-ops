@@ -148,6 +148,47 @@ kubectl -n database exec pg-1 -c postgres -- env PGPASSWORD="$(kubectl -n <ns> g
 them on 2026-12-16 together with their two datasets, so that label now selects nothing and its
 `0` is the expected answer, not a missing Cluster.
 
+### A `supervised` rollout is waiting for you
+
+`primaryUpdateStrategy: supervised` (cluster-pg.yaml) makes every image, resource or operator
+change update the replicas and then **stop in front of the primary**. Nothing is broken and
+nothing is yet finished: the Cluster reports `Cluster in healthy state`, every instance is up,
+and the only remaining step is a command nobody runs automatically. Measured 2026-12-22: the
+image bump merged at 02:00Z, the replica was on it by 02:03Z, the promote came at 03:04:54Z —
+**61 minutes parked**, and the wait was invisible until someone looked.
+
+```bash
+# 1. is it parked? (`Waiting for user action` is the phase that says so)
+kubectl -n database get cluster pg -o jsonpath='{.status.phase}{"\n"}'
+kubectl cnpg status pg -n database
+# 2. WHICH pod to promote: the one already on the new spec — exactly one exists when this is
+#    what a rollout left behind, and it is never the pod still holding the old one.
+kubectl -n database get pods -l cnpg.io/cluster=pg \
+  -o custom-columns='NAME:.metadata.name,IMAGE:.spec.containers[0].image'
+# 3. the switchover onto that replica (the namespace is `database`)
+kubectl cnpg promote pg <that-replica> -n database
+```
+
+Then leave it alone: the operator rolls the **former** primary as an ordinary replica (the
+event is `Upgrading instance <name>`), and `kubectl cnpg status` ends with both images equal.
+No second promote, no restart.
+
+- **`promote` and `restart` are not interchangeable**: after an `imageName` change only the
+  switchover completes the rollout — `kubectl cnpg restart pg <primary>` is the other supported
+  answer, for a change an in-place restart can apply (a parameter), not an image.
+- **The switchover is a failover**, so pg stops accepting writes for a moment and the primary
+  moves; app retries carry it (a plain blip, not the 3-minute no-primary window that
+  `unsupervised`'s in-place primary restart produced on 2026-12-19). `CNPGPrimaryAbsent` allows
+  5m, but do not sit through it expecting a fix: promotion is seconds.
+- **The plugin comes from `mise install`** (`kubectl-cnpg`, declared in `.mise/config.toml`
+  under its aqua path because mise's registry has no short name for it). Do not reach for
+  upstream's `install-cnpg-plugin.sh` — that is a version nobody pinned.
+- **`CNPGManualSwitchoverRequired` is the alert for this state** (`vmrule-pg-health.yaml`),
+  added 2026-12-22 after the 61-minute wait above: it reads
+  `cnpg_collector_manual_switchover_required`, which is 1 on the pod still holding the old
+  spec and 0 everywhere else. Its `pod` label names the instance that must be REPLACED, i.e.
+  the one you do not promote.
+
 ## Pre-upgrade image verification (#166)
 
 Read-only since the registry retired (#223). The `kube-*`/`kubelet` set for EVERY k8s minor step between the cluster's current version and the target, both Image Factory installer schematics — pulled for real on every node, serially. A manifest that answers 200 proves nothing. Not in `scripts/validate.sh` (it needs the live cluster and really pulls). Running it against the current versions is the idempotency check; `--dry-run` prints the plan.
