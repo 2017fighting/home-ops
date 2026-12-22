@@ -180,6 +180,10 @@ run = "uv run --quiet --locked scripts/domain-scan.py"
 description = "Every check the validation pass runs, in the order it must run them"
 depends = [
   "validate:lock",
+  "validate:test-outcome",
+  "validate:test-sources",
+  "validate:test-manifests",
+  "validate:test-pvshape",
   "validate:test-tfread",
   "validate:test-nodesmodel",
   "validate:test-egressmodel",
@@ -205,7 +209,6 @@ depends = [
   "validate:shellcheck",
   "validate:test-shim",
   "validate:test-tfgate",
-  "validate:test-audit-common",
   "validate:test-ns-audit",
   "validate:test-pv-audit",
   "validate:test-pvc-audit",
@@ -521,14 +524,41 @@ run = "uv run --quiet --locked scripts/tests/test_shim.py"
 description = "Contract tests for the Terraform apply gate and R2 snapshot (offline)"
 run = "uv run --quiet --locked scripts/tests/test_tfgate.py"
 
-[tasks."validate:test-audit-common"]
-# The audit family's own contract (scripts/tests/test_audit_common.py, #450/#477): the report
-# grammar as a TYPE (a clean outcome cannot carry a finding, a finding cannot reach stdout) and
-# the kubectl double's honesty — a resource with no fixture is an error, never an empty cluster,
-# or every other case below would pass for the wrong reason. It runs FIRST of the nine because a
-# broken report contract is a family failure, not a member's.
-description = "Contract tests for the audit family's report and doubles (offline)"
-run = "uv run --quiet --locked scripts/tests/test_audit_common.py"
+[tasks."validate:test-outcome"]
+# The audit family's ANSWER (scripts/outcome.py, #450/#477, #44): the report grammar as a TYPE (a
+# clean outcome cannot carry a finding, a finding cannot reach stdout), `run_cli` as the ONE exit-2
+# translation, and the floor the module is held to — stdlib only, no parser, no process, no
+# `sys.argv`. It runs FIRST of the family because a broken answer contract is a family failure,
+# not a member's; the environment half is `validate:test-sources` below.
+description = "Contract tests for the audit family's answer and doubles (offline)"
+run = "uv run --quiet --locked scripts/tests/test_outcome.py"
+
+[tasks."validate:test-sources"]
+# The audit family's ENVIRONMENT (scripts/sources.py, CONTEXT.md "Source", #44): four verbs behind
+# one injected record, one raised failure (`CouldNotLook`), `talosctl`'s `None` for a path a node
+# does not have, and the appliance's HTTP sentences. Its last case is the acceptance criterion the
+# port exists for — a scan of every member proving `sources.py` is the ONLY module that spawns a
+# process. It runs beside `validate:test-outcome` and before the members, because the two are the
+# floor a member's own suite can then assume.
+description = "Contract tests for the Source record and the family's read floor (offline)"
+run = "uv run --quiet --locked scripts/tests/test_sources.py"
+
+[tasks."validate:test-manifests"]
+# The repository read (scripts/manifests.py, #44): git's INDEX decides the file set, empty
+# documents are dropped, and an unparseable manifest is SKIPPED rather than fatal — the lint fails
+# the push over it, and an audit that refused here would report the same file twice and hide the
+# cluster question it was asked. Both directions are pinned, and so is the parser's laziness: a
+# member that reads only a cluster must not load PyYAML for an exit code.
+description = "Contract tests for the tracked-manifest read (offline)"
+run = "uv run --quiet --locked scripts/tests/test_manifests.py"
+
+[tasks."validate:test-pvshape"]
+# The PersistentVolume shape (scripts/pvshape.py, #44): the three spellings of "where the data
+# lives" and the order between them. Both storage audits print this string for a human about to
+# delete something, which is why the precedence is asserted rather than assumed — and why it is
+# stdlib-only rather than a function in `storagemodel.py`, which imports PyYAML.
+description = "Contract tests for the PersistentVolume backing shape (offline)"
+run = "uv run --quiet --locked scripts/tests/test_pvshape.py"
 
 [tasks."validate:test-ns-audit"]
 # One row per member since #477: nine CLIs in one 2 909-line file meant a failure named the file
@@ -538,11 +568,11 @@ description = "Contract tests for ns-audit (offline)"
 run = "uv run --quiet --locked scripts/tests/test_ns_audit.py"
 
 [tasks."validate:test-sizing-audit"]
-# NOT a row in `scripts/tests/auditharness.py`'s MEMBERS, deliberately: that contract's fixture
-# protocol models `kubectl -o json` payloads, and this member's primary read is a PromQL response
-# through the apiserver service proxy. Joining MEMBERS means extending the harness, which is its
-# own change; until then this suite asserts the same three things by hand (a finding is exit 1, a
-# clean run is exit 0, an unreadable endpoint is exit 2).
+# A `SharedContract` member since #44. Until the Source port it asserted the three answers BY HAND,
+# because the harness's fixture protocol modelled `kubectl -o json` payloads and this member's read
+# is a PromQL answer through the apiserver proxy — the same gap that let a double-prefixed OK line
+# ship. `Member.metrics_read` makes a case's world `query -> rows` now, and the stub serves
+# `get --raw`, so the contract suite covers it like any other member.
 description = "Contract tests for sizing-audit (offline)"
 run = "uv run --quiet --locked scripts/tests/test_sizing_audit.py"
 
@@ -578,7 +608,10 @@ run = "uv run --quiet --locked scripts/tests/test_lancache_zones.py"
 description = "Every audit member's contract suite, in one command"
 alias = "audit-test"
 depends = [
-  "validate:test-audit-common",
+  "validate:test-outcome",
+  "validate:test-sources",
+  "validate:test-manifests",
+  "validate:test-pvshape",
   "validate:test-ns-audit",
   "validate:test-pv-audit",
   "validate:test-pvc-audit",

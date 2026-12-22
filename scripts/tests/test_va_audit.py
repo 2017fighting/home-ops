@@ -32,7 +32,7 @@ from auditharness import (  # noqa: E402
     library,
     load_audit,
 )
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 
 
 def terminating(obj: dict, when: str) -> dict:
@@ -167,7 +167,7 @@ class VaAuditInProcess(unittest.TestCase):
     """The offline seam: `judge` over attachments and volumes, with the clock injected.
 
     The one input that stays an exception rather than becoming a verdict: an unreadable
-    `deletionTimestamp` is a broken RESPONSE, so it is `AuditError` — the member refuses to read it
+    `deletionTimestamp` is a broken RESPONSE, so it is `CouldNotLook` — the member refuses to read it
     as data, and this case says so.
     """
 
@@ -188,7 +188,7 @@ class VaAuditInProcess(unittest.TestCase):
         self.assertEqual([r["name"] for r in assessed.stuck], [stuck_obj["metadata"]["name"]])
         # An unreadable timestamp is a broken RESPONSE, so it stays an exception rather than a
         # judgement — the one thing this member still refuses to read as data.
-        with self.assertRaises(audit_common.AuditError):
+        with self.assertRaises(outcome.CouldNotLook):
             va.judge(clean["pv"], [terminating(clean["volumeattachment"][0], "not-a-timestamp")])
 
 

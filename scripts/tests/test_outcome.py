@@ -1,4 +1,4 @@
-"""The audit family's own contract: `audit_common`'s report grammar, and the doubles' honesty (#450).
+"""The audit family's own contract: `outcome`'s report grammar, and the doubles' honesty (#450).
 
 The family's members have a suite each (`test_ns_audit.py`, `test_pv_audit.py`, `test_pvc_audit.py`,
 `test_va_audit.py`, `test_image_audit.py`, `test_spegel_verify.py`, `test_lancache_zones.py`); what
@@ -41,9 +41,18 @@ from auditharness import (  # noqa: E402
     api_resources,
     in_process,
     library,
+    sources_for,
 )
-import audit_common  # noqa: E402
-import clusterread  # noqa: E402
+from outcome import (  # noqa: E402
+    CouldNotLook,
+    Outcome,
+    Refusal,
+    Status,
+    emit,
+    refuse_blank_derivation,
+    refuse_empty,
+    run_cli,
+)
 from harness import module_imports, module_symbols  # noqa: E402
 
 # A member that exists only to be run at the cluster with nothing behind it: one script, one read,
@@ -62,43 +71,54 @@ PROBE = Member(
 
 
 class AuditCommonTest(unittest.TestCase):
-    """Deep-module contract for `audit_common`: the report grammar, the read verb, lazy PyYAML."""
+    """Deep-module contract for `outcome`: the report grammar, the read verb, lazy PyYAML."""
 
-    def test_audit_common_does_not_import_yaml_or_touch_sys_argv(self):
-        for mod_name in ("audit_common.py", "clusterread.py"):
-            path = pathlib.Path(os.path.join(SCRIPTS, mod_name))
-            top_imports = module_imports(path, top_level_only=True)
-            self.assertNotIn("yaml", top_imports, f"{mod_name}: zero-dependency audits cannot import PyYAML at load")
-            self.assertNotIn("lintrepo", top_imports, mod_name)
-            # `yamlio` imports PyYAML the moment it is imported, so it is the SAME hazard as `yaml`.
-            self.assertNotIn("yamlio", top_imports, f"{mod_name}: cannot import the YAML loader at load")
-            self.assertNotIn("argv", module_symbols(path), f"{mod_name} must use explicit program names, never sys.argv")
-            if mod_name == "audit_common.py":
-                self.assertEqual(top_imports & {"subprocess", "json", "reporead"}, set())
+    def test_the_answer_module_imports_no_parser_no_process_and_reads_no_argv(self):
+        """The floor both halves of the family stand on, stated per module.
+
+        `outcome.py` is the ANSWER: no parser, no process, no repository, and no `sys.argv` (the
+        program name is explicit everywhere, so in-process callers do not have to mutate
+        interpreter state). `sources.py` is the ENVIRONMENT: it spawns by design, so the process
+        ban is `outcome`'s alone — but it must still load no parser, and it reads `sys.argv`
+        nowhere (its `argv` symbol is the argument list `_spawn` takes).
+        """
+        outcome_path = pathlib.Path(os.path.join(SCRIPTS, "outcome.py"))
+        top_imports = module_imports(outcome_path, top_level_only=True)
+        self.assertNotIn("yaml", top_imports, "outcome.py: zero-dependency audits cannot import PyYAML at load")
+        self.assertNotIn("lintrepo", top_imports, "outcome.py")
+        # `yamlio` imports PyYAML the moment it is imported, so it is the SAME hazard as `yaml`.
+        self.assertNotIn("yamlio", top_imports, "outcome.py: cannot import the YAML loader at load")
+        self.assertNotIn("argv", module_symbols(outcome_path), "outcome.py must not read sys.argv")
+        self.assertEqual(top_imports & {"subprocess", "json", "reporead"}, set())
+
+        sources_path = pathlib.Path(os.path.join(SCRIPTS, "sources.py"))
+        source_imports = module_imports(sources_path, top_level_only=True)
+        self.assertNotIn("yaml", source_imports, "sources.py: a cluster read must not drag a parser")
+        self.assertNotIn("yamlio", source_imports, "sources.py: a cluster read must not drag the YAML loader")
 
     def test_run_cli_translates_audit_error_to_exit_2_without_mutating_argv(self):
         def boom() -> int:
-            raise audit_common.AuditError("cluster unreachable")
+            raise CouldNotLook("cluster unreachable")
 
         with in_process() as (out, err):
-            rc = audit_common.run_cli("demo-audit", boom)
+            rc = run_cli("demo-audit", boom)
 
         self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(err.getvalue().strip(), "demo-audit: cluster unreachable")
 
-    def test_try_kubectl_json_returns_reason_without_exiting(self):
-        orig = clusterread.kubectl_json
-        clusterread.kubectl_json = lambda *args: (_ for _ in ()).throw(
-            audit_common.AuditError("kubectl get ns failed: forbidden")
-        )
-        try:
-            doc, reason = clusterread.try_kubectl_json("get", "ns")
-        finally:
-            clusterread.kubectl_json = orig
+    def test_a_source_raises_and_never_exits(self):
+        """The port's failure is an EXCEPTION, not a `sys.exit` from library code.
 
-        self.assertIsNone(doc)
-        self.assertEqual(reason, "kubectl get ns failed: forbidden")
+        Until #44 a second, tolerant verb (`try_kubectl_json`) existed for the one caller that
+        wanted a detail-level answer. It is gone: the port raises, and the member that needs an
+        unanswered detail to be a warning catches it at its own call site (`ns-audit`), so there is
+        one shape of failure and no second spelling of the same decision.
+        """
+        blind = sources_for({}, failed={"ns"})
+
+        with self.assertRaises(CouldNotLook):
+            blind.kubectl("get", "ns")
 
     def test_the_outcome_constructors_cannot_build_an_illegal_report(self):
         """The report's invariants are the type's, not a convention the suite polices.
@@ -108,28 +128,28 @@ class AuditCommonTest(unittest.TestCase):
         Both are checked here through the public constructors AND through a hand-built
         dataclass, because `@dataclass(frozen=True)` still accepts an explicit field list.
         """
-        clean = audit_common.Outcome.clean("OK — 3 things")
-        self.assertIs(clean.status, audit_common.Status.CLEAN)
+        clean = Outcome.clean("OK — 3 things")
+        self.assertIs(clean.status, Status.CLEAN)
         self.assertEqual(clean.ok_line, "OK — 3 things")
         self.assertEqual(clean.notes, ())
 
-        found = audit_common.Outcome.found(summary="two things:", details=("    a",))
-        self.assertIs(found.status, audit_common.Status.FOUND)
-        blind = audit_common.Outcome.could_not_look("the cluster returned no pods")
-        self.assertIs(blind.status, audit_common.Status.COULD_NOT_LOOK)
+        found = Outcome.found(summary="two things:", details=("    a",))
+        self.assertIs(found.status, Status.FOUND)
+        blind = Outcome.could_not_look("the cluster returned no pods")
+        self.assertIs(blind.status, Status.COULD_NOT_LOOK)
 
         CLEAN, FOUND, BLIND = (
-            audit_common.Status.CLEAN,
-            audit_common.Status.FOUND,
-            audit_common.Status.COULD_NOT_LOOK,
+            Status.CLEAN,
+            Status.FOUND,
+            Status.COULD_NOT_LOOK,
         )
         for bad in (
-            lambda: audit_common.Outcome(CLEAN, ok_line="OK", summary="and then"),
-            lambda: audit_common.Outcome(CLEAN, ok_line="OK", details=("    detail",)),
-            lambda: audit_common.Outcome(CLEAN),  # no OK line at all
-            lambda: audit_common.Outcome(FOUND),  # says nothing
-            lambda: audit_common.Outcome(FOUND, ok_line="OK", summary="x"),
-            lambda: audit_common.Outcome(BLIND),  # says nothing
+            lambda: Outcome(CLEAN, ok_line="OK", summary="and then"),
+            lambda: Outcome(CLEAN, ok_line="OK", details=("    detail",)),
+            lambda: Outcome(CLEAN),  # no OK line at all
+            lambda: Outcome(FOUND),  # says nothing
+            lambda: Outcome(FOUND, ok_line="OK", summary="x"),
+            lambda: Outcome(BLIND),  # says nothing
         ):
             with self.assertRaises(ValueError):
                 bad()
@@ -137,11 +157,11 @@ class AuditCommonTest(unittest.TestCase):
         # A refusal that says nothing is not constructible either, so `from_refusal` cannot
         # build a blind report with no reason.
         with self.assertRaises(ValueError):
-            audit_common.Refusal()
+            Refusal()
 
     def test_emit_writes_the_grammar_in_one_order_and_answers_the_code(self):
         """The six stderr slots print in the documented order; only CLEAN prints to stdout."""
-        outcome = audit_common.Outcome.found(
+        outcome = Outcome.found(
             notes=("  kept by decision: x",),
             warnings=("a warning",),
             findings=("a finding",),
@@ -150,7 +170,7 @@ class AuditCommonTest(unittest.TestCase):
             epilogue="\n  the advice",
         )
         with in_process() as (out, err):
-            code = audit_common.emit("demo-audit", outcome)
+            code = emit("demo-audit", outcome)
 
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue(), "", "a finding must not leak onto stdout")
@@ -168,16 +188,16 @@ class AuditCommonTest(unittest.TestCase):
         )
 
         with in_process() as (out, err):
-            code = audit_common.emit(
-                "demo-audit", audit_common.Outcome.clean("OK — fine", notes=("  note",))
+            code = emit(
+                "demo-audit", Outcome.clean("OK — fine", notes=("  note",))
             )
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue(), "demo-audit: OK — fine\n")
         self.assertEqual(err.getvalue(), "  note\n")
 
         with in_process() as (out, err):
-            code = audit_common.emit(
-                "demo-audit", audit_common.Outcome.could_not_look("cannot see")
+            code = emit(
+                "demo-audit", Outcome.could_not_look("cannot see")
             )
         self.assertEqual(code, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
@@ -185,15 +205,15 @@ class AuditCommonTest(unittest.TestCase):
 
     def test_the_two_guards_are_the_family_sentences(self):
         self.assertEqual(
-            audit_common.refuse_empty("pods").reason,
+            refuse_empty("pods").reason,
             "the cluster returned no pods — refusing to report a clean audit",
         )
         self.assertEqual(
-            audit_common.refuse_blank_derivation("namespaces").reason,
+            refuse_blank_derivation("namespaces").reason,
             "no namespaces were derived — this script is broken, not the cluster",
         )
-        projected = audit_common.Outcome.from_refusal(audit_common.refuse_empty("nodes"))
-        self.assertIs(projected.status, audit_common.Status.COULD_NOT_LOOK)
+        projected = Outcome.from_refusal(refuse_empty("nodes"))
+        self.assertIs(projected.status, Status.COULD_NOT_LOOK)
         self.assertEqual(
             projected.summary,
             "the cluster returned no nodes — refusing to report a clean audit",
@@ -206,33 +226,33 @@ class AuditCommonTest(unittest.TestCase):
         which is what keeps lefthook, `mise` and `validate.sh` from each having to learn a fourth
         number (see the module header's rejected alternative).
         """
-        outcome = audit_common.Outcome.skip("no age key on this machine")
-        self.assertIs(outcome.status, audit_common.Status.SKIPPED)
+        outcome = Outcome.skip("no age key on this machine")
+        self.assertIs(outcome.status, Status.SKIPPED)
         with in_process() as (out, err):
-            code = audit_common.emit("demo-audit", outcome)
+            code = emit("demo-audit", outcome)
 
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue(), "", "a skip must never look like the OK line")
         self.assertEqual(err.getvalue(), "demo-audit: SKIP (no age key on this machine)\n")
 
     def test_a_skip_may_carry_diagnostic_notes(self):
-        outcome = audit_common.Outcome.skip("no clone here", notes=("  checked /root/clone",))
+        outcome = Outcome.skip("no clone here", notes=("  checked /root/clone",))
         with in_process() as (out, err):
-            code = audit_common.emit("demo-audit", outcome)
+            code = emit("demo-audit", outcome)
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(err.getvalue(), "  checked /root/clone\ndemo-audit: SKIP (no clone here)\n")
 
     def test_a_skip_cannot_carry_a_finding_or_a_stdout_line(self):
         """The type refuses the shapes that would make a skip read as the wrong answer."""
-        SKIPPED = audit_common.Status.SKIPPED
+        SKIPPED = Status.SKIPPED
         for bad in (
-            lambda: audit_common.Outcome(SKIPPED),  # no reason at all
-            lambda: audit_common.Outcome(SKIPPED, summary="x", ok_line="OK"),
-            lambda: audit_common.Outcome(SKIPPED, summary="x", warnings=("w",)),
-            lambda: audit_common.Outcome(SKIPPED, summary="x", findings=("f",)),
-            lambda: audit_common.Outcome(SKIPPED, summary="x", details=("    d",)),
-            lambda: audit_common.Outcome(SKIPPED, summary="x", epilogue="advice"),
+            lambda: Outcome(SKIPPED),  # no reason at all
+            lambda: Outcome(SKIPPED, summary="x", ok_line="OK"),
+            lambda: Outcome(SKIPPED, summary="x", warnings=("w",)),
+            lambda: Outcome(SKIPPED, summary="x", findings=("f",)),
+            lambda: Outcome(SKIPPED, summary="x", details=("    d",)),
+            lambda: Outcome(SKIPPED, summary="x", epilogue="advice"),
         ):
             with self.assertRaises(ValueError):
                 bad()
@@ -263,7 +283,7 @@ class StubContract(AuditCase):
         A jsonpath name list and a `--no-headers` table were reasonable to serve while ns-audit was
         bash (#334 removed them with the script). Keeping them would be worse than useless: a
         member that reached for one would keep passing its contract tests while reading the cluster
-        by a path audit_common does not own — i.e. exactly the split this family has spent three
+        by a path outcome does not own — i.e. exactly the split this family has spent three
         tickets collapsing. A loud refusal is what makes such a member fail instead.
         """
         # Both fixtures present, so each call reaches the rendering check rather than the

@@ -61,7 +61,7 @@ WIZARD = SCRIPTS / "wizard-openwrt-log-intake.sh"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 import lookups  # noqa: E402
 from harness import SYSTEM_TOOLS, install_stub, system_path  # noqa: E402
 
@@ -109,7 +109,7 @@ class ProxyPort:
     def __call__(self, path: str) -> str:
         self.calls.append(path)
         if self.error is not None:
-            raise audit_common.AuditError(self.error)
+            raise outcome.CouldNotLook(self.error)
         return self.answer
 
 
@@ -124,7 +124,7 @@ class HttpPort:
     def __call__(self, url: str, headers: dict[str, str], insecure: bool) -> str:
         self.calls.append((url, dict(headers), insecure))
         if self.error is not None:
-            raise audit_common.AuditError(self.error)
+            raise outcome.CouldNotLook(self.error)
         return self.answer
 
 
@@ -244,7 +244,7 @@ class SurfacePortsTest(unittest.TestCase):
         )
         for env, missing in cases:
             ports, _, http, jq = production_lookalike()
-            with self.assertRaises(audit_common.AuditError) as caught:
+            with self.assertRaises(outcome.CouldNotLook) as caught:
                 lookups.pve("/nodes", ports=ports, env=env)
             self.assertIn(missing, str(caught.exception))
             self.assertEqual((http.calls, jq.calls), ([], []), "nothing to ask, so nothing was asked")
@@ -263,7 +263,7 @@ class SurfacePortsTest(unittest.TestCase):
         ports, _, http, _ = production_lookalike()
         http.error = "curl failed (exit 6): curl: (6) Could not resolve host: pve.example"
 
-        with self.assertRaises(audit_common.AuditError) as caught:
+        with self.assertRaises(outcome.CouldNotLook) as caught:
             lookups.pve("/nodes", ports=ports, env=PVE_ENV)
 
         message = str(caught.exception)

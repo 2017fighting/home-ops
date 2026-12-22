@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "dataset-audit: OK \u2014 2 datasets under 2 audited path(s): 2 named by a PersistentVolume, 0 orphaned, 0 kept by decision; 0 VolumeSnapshotContents: 0 naming a missing dataset, 0 outside these paths\n"
+}

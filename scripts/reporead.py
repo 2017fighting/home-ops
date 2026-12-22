@@ -1,25 +1,25 @@
 """Reading the repository as git has it: the index, the bytes, and ResourceSet rows.
 
 THE ONE GIT READER. Four tools that are not the lint answer questions about what git
-tracks — `audit_common` (for `ns`/`pv`), `buildroots`, `ns-audit` and `pv-audit` (a fifth,
+tracks — `outcome` (for `ns`/`pv`), `buildroots`, `ns-audit` and `pv-audit` (a fifth,
 `ntfy-credentials-check`, left with ntfy, ADR-0074) — and until 2026-12-05 they imported them
 from `scripts/lintrepo.py`, whose docstring is about the lint's scope and its Finding/report
 contract. That import was
 wrong in both directions: those tools were handed a module that also owns a scope
 (`MANIFEST_ROOTS` + `EXTRA_GLOBS`) and an error type (`CannotRun`) neither of them is about, so
-`audit_common` had to lazy-import it INSIDE a function and translate the exception across a
+`outcome` had to lazy-import it INSIDE a function and translate the exception across a
 boundary that should not exist. The reader is now a module of its own and the lint imports IT.
 
 WHAT IS HERE IS PURE, WHICH IS WHY IT CAN BE A TOP-LEVEL IMPORT. Stdlib only — no PyYAML, no
 repo module — because the audit members that use it (`pvc-audit`, `va-audit`, `image-audit`,
-`spegel-verify`) run with an empty PEP 723 dependency list. `audit_common` may therefore import
+`spegel-verify`) run with an empty PEP 723 dependency list. `outcome` may therefore import
 this at module load, and `tracked_yaml_docs` no longer reaches into a second module from inside
 a function body.
 
 `RepoReadError` is the answer for "the read itself failed" — a git that is not installed or not
 a checkout, a `rev:path` that does not exist. It carries `where` and `err` so a caller can
 re-say the failure in its own vocabulary: `lintrepo.CannotRun` for the lint,
-`audit_common.AuditError` for the audits, `buildroots.BuildRootsError` for the render pass.
+`outcome.CouldNotLook` for the audits, `buildroots.BuildRootsError` for the render pass.
 That translation is the CALLER's, and it is one line each — the point is that no caller has to
 import another caller's exception to do it.
 

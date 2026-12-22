@@ -12,7 +12,7 @@ WHAT IS SHARED, and why each thing is here rather than copied:
     the contract, which should be a deliberate act rather than a local edit.
   * the doubles (`STUB`, `TALOS_STUB`) and `AuditCase.run_audit`. Members reach the cluster only
     through `kubectl`, in the one shape `kubectl-stub.py` serves — a JSON document, because that is
-    what `audit_common.kubectl_json` asks for and it is the family's single read verb. So the seam
+    what `outcome.kubectl_json` asks for and it is the family's single read verb. So the seam
     these cases cross is the whole public interface — exit code, the one OK line on stdout, what a
     finding says on stderr — and nothing inside a member is touched.
   * the fixture vocabulary (`library`, `fixtures_for`, `drop`, `unclaim`, `in_namespace`, and
@@ -21,7 +21,7 @@ WHAT IS SHARED, and why each thing is here rather than copied:
     hand-written fixture proves only that the audit agrees with its author.
   * the recorded-output comparison (#450) — see `SharedContract.test_the_recorded_...`. Each
     member's `fixtures/audit/<program>/<case>.json` was captured from the CLI as it stood BEFORE
-    the report moved into `audit_common`, so the parity claim is a real before/after. Re-record with
+    the report moved into `outcome`, so the parity claim is a real before/after. Re-record with
     `UPDATE_GOLDEN=1 uv run scripts/tests/test_<member>.py`, in a change that says why the
     output moved.
   * `CheckoutCase` (a temporary git checkout) and the module loaders (`load_ns_audit`,
@@ -58,12 +58,13 @@ from dataclasses import field as dataclass_field
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(TESTS_DIR))
 SCRIPTS = os.path.join(REPO, "scripts")
-# ns-audit imports audit_common, and the in-process cases import the members themselves —
+# ns-audit imports outcome, and the in-process cases import the members themselves —
 # exactly as test_lint.py puts scripts/ on the path to reach the lint's modules.
 sys.path.insert(0, SCRIPTS)
 
 from harness import git, init_git_repo  # noqa: E402
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
+import sources  # noqa: E402
 
 STUB = os.path.join(TESTS_DIR, "kubectl-stub.py")
 # The machine-API double, for the one member that reads files ON the nodes rather than objects in
@@ -177,6 +178,16 @@ class Member:
                     path left out is a file that is not there (a finding, not an error)
       talos_finding the node-side files for the `finding` case when they differ from `talos`
                     (a file whose absence IS the finding), else None to reuse `talos`
+      metrics_read  this member's primary read is the metrics store, so a case's world is
+                    `query -> rows` rather than `resource -> objects`. The same world feeds the
+                    in-process recorder and the real CLI (through the store's own envelope), so
+                    the two levels cannot disagree about what they are looking at
+      appliance     (api path -> payload) for the member whose second read is the appliance's REST
+                    API. Supplied by its suite, because the world it answers from is that member's
+                    fixture protocol, not the family's
+      smoke          whether the real CLI can be run at all over the stubs. False for the one
+                    member whose production read is an HTTP appliance: stubbing that is a server,
+                    not a binary, and its in-process cases still cover the contract
     """
 
     program: str
@@ -191,6 +202,8 @@ class Member:
     empty_expects: str = ""
     talos: dict = dataclass_field(default_factory=dict)
     talos_finding: dict = None
+    metrics_read: bool = False
+    smoke: bool = True
 
 
 class AuditCase(unittest.TestCase):
@@ -246,6 +259,8 @@ class AuditCase(unittest.TestCase):
         os.symlink(sys.executable, os.path.join(bindir, "python3"))
 
         for resource, objects in fixtures.items():
+            if not isinstance(objects, (dict, list)):
+                continue  # the appliance's reader rides in the world; it is not a kubectl resource
             payload = (
                 objects
                 if isinstance(objects, dict)
@@ -258,6 +273,17 @@ class AuditCase(unittest.TestCase):
             name = path.strip("/").replace("/", "__")
             with open(os.path.join(talos_dir, name), "w", encoding="utf-8") as fh:
                 fh.write(contents)
+
+        # A member whose read is the metrics store reaches it through the apiserver proxy, so the
+        # ONE world in its row has to reach the real CLI too: this is the store's own envelope,
+        # derived from the same rows the in-process recorder answers with.
+        if member.metrics_read:
+            raw = {
+                expr: {"status": "success", "data": {"result": rows}}
+                for expr, rows in fixtures.items()
+            }
+            with open(os.path.join(fixture_dir, "raw.json"), "w", encoding="utf-8") as fh:
+                json.dump(raw, fh)
 
         env = dict(os.environ)
         env["PATH"] = bindir + os.pathsep + env["PATH"]
@@ -292,85 +318,121 @@ class AuditCase(unittest.TestCase):
         fail: tuple[str, ...] = (),
         talos: dict | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run one audit member in-process against injected `kubectl` / `talosctl` ports."""
-        failed = set(fail)
-
-        def _parse_kubectl(args: tuple[str, ...]) -> tuple[str | None, str | None, str | None]:
-            cmd = res = ns = None
-            i = 0
-            while i < len(args):
-                arg = args[i]
-                if arg in ("-n", "--namespace"):
-                    ns = args[i + 1] if i + 1 < len(args) else None
-                    i += 2
-                elif arg.startswith("--namespace="):
-                    ns = arg.split("=", 1)[1]
-                    i += 1
-                elif arg.startswith("-"):
-                    i += 1
-                elif cmd is None:
-                    cmd = arg
-                    i += 1
-                elif res is None:
-                    res = arg
-                    i += 1
-                else:
-                    i += 1
-            return cmd, res, ns
-
-        def _read_fixture(name: str, args: tuple[str, ...]) -> dict:
-            if name in failed:
-                raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: simulated failure for {name}")
-            if name not in fixtures:
-                raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: no fixture for {name}")
-            obj = fixtures[name]
-            return obj if isinstance(obj, dict) else {"apiVersion": "v1", "kind": "List", "items": obj}
-
-        def fake_kubectl(*args: str) -> dict:
-            cmd, resource, namespace = _parse_kubectl(args)
-            if cmd == "api-resources":
-                return _read_fixture("api-resources", args)
-            if cmd != "get" or not resource:
-                raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: unsupported invocation")
-            items = [item for part in resource.split(",") for item in _read_fixture(part, args).get("items", [])]
-            if namespace is not None:
-                items = [o for o in items if (o.get("metadata") or {}).get("namespace") == namespace]
-            return {"apiVersion": "v1", "kind": "List", "items": items}
-
-        def fake_try_kubectl(*args: str) -> tuple[dict | None, str | None]:
-            try:
-                return fake_kubectl(*args), None
-            except audit_common.AuditError as err:
-                return None, str(err)
-
-        node_files = member.talos if talos is None else talos
-
-        def fake_talos(node, path: str):
-            if node.address in failed:
-                return None, False, f"simulated unreachable node {node.address}"
-            if path not in node_files:
-                return None, True, None
-            return node_files[path].replace("{{NODE}}", node.address), False, None
+        """Run one audit member in-process against an injected `Sources` record."""
+        recorder = sources_for(
+            fixtures,
+            failed=set(fail),
+            talos=member.talos if talos is None else talos,
+            primary=member.primary,
+        )
 
         mod_name = pathlib.Path(member.script).stem.replace("-", "_")
         mod = load_audit(mod_name, member.script)
         params = inspect.signature(mod.main).parameters
         kwargs: dict[str, object] = {}
-        if "kubectl" in params:
-            kwargs["kubectl"] = fake_kubectl
-        if "try_kubectl" in params:
-            kwargs["try_kubectl"] = fake_try_kubectl
-        if "talos_read" in params:
-            kwargs["talos_read"] = fake_talos
+        if "reads" in params:
+            kwargs["reads"] = recorder
 
         with in_process() as (out, err):
-            rc = audit_common.run_cli(member.program, lambda: mod.main(**kwargs))
+            rc = outcome.run_cli(member.program, lambda: mod.main(**kwargs))
         return subprocess.CompletedProcess(
             args=[member.script],
             returncode=rc,
             stdout=out.getvalue(),
             stderr=err.getvalue(),
         )
+
+
+def sources_for(
+    fixtures: dict,
+    *,
+    failed: set[str],
+    talos: dict | None = None,
+    primary: str = "",
+    appliance=None,
+) -> sources.Sources:
+    """The environment as a record, answering from ONE case world.
+
+    This is the seam every member's cases cross, and it takes the same `fixtures` a case is
+    written in: `resource -> objects` for a member that reads the cluster, `query -> rows` for one
+    that reads the metrics store, and an optional `"appliance"` callable for the one that reads the
+    appliance. A member asking a verb its world does not populate fails through the recorder — the
+    same rule the kubectl stub enforces — so a case cannot pass on a read it never declared.
+    """
+
+    def _parse_kubectl(args: tuple[str, ...]) -> tuple[str | None, str | None, str | None]:
+        cmd = res = ns = None
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg in ("-n", "--namespace"):
+                ns = args[i + 1] if i + 1 < len(args) else None
+                i += 2
+            elif arg.startswith("--namespace="):
+                ns = arg.split("=", 1)[1]
+                i += 1
+            elif arg.startswith("-"):
+                i += 1
+            elif cmd is None:
+                cmd = arg
+                i += 1
+            elif res is None:
+                res = arg
+                i += 1
+            else:
+                i += 1
+        return cmd, res, ns
+
+    def _read_fixture(name: str, args: tuple[str, ...]) -> dict:
+        if name in failed:
+            raise outcome.CouldNotLook(f"kubectl {' '.join(args)} failed: simulated failure for {name}")
+        if name not in fixtures:
+            raise outcome.CouldNotLook(f"kubectl {' '.join(args)} failed: no fixture for {name}")
+        obj = fixtures[name]
+        return obj if isinstance(obj, dict) else {"apiVersion": "v1", "kind": "List", "items": obj}
+
+    def fake_kubectl(*args: str) -> dict:
+        cmd, resource, namespace = _parse_kubectl(args)
+        if cmd == "api-resources":
+            return _read_fixture("api-resources", args)
+        if cmd != "get" or not resource:
+            raise outcome.CouldNotLook(f"kubectl {' '.join(args)} failed: unsupported invocation")
+        items = [item for part in resource.split(",") for item in _read_fixture(part, args).get("items", [])]
+        if namespace is not None:
+            items = [o for o in items if (o.get("metadata") or {}).get("namespace") == namespace]
+        return {"apiVersion": "v1", "kind": "List", "items": items}
+
+    node_files = talos or {}
+
+    def fake_talos(address: str, path: str):
+        if address in failed:
+            raise outcome.CouldNotLook(f"talosctl -n {address} read timed out after 60s")
+        if path not in node_files:
+            return None
+        return node_files[path].replace("{{NODE}}", address)
+
+    def fake_metrics(expr: str) -> list:
+        if primary in failed:
+            raise outcome.CouldNotLook(f"the metrics store did not answer ({expr.split()[0]} …)")
+        if expr not in fixtures:
+            raise outcome.CouldNotLook(f"no fixture for the query {expr.split()[0]} …")
+        return fixtures[expr]
+
+    # The appliance rides in the case's own world (`"appliance"`), or is handed in by a driver
+    # that composes one for a failure case; either way there is ONE reader per run.
+    answer = fixtures.get("appliance") if appliance is None else appliance
+
+    def fake_appliance(path: str) -> object:
+        if not callable(answer):
+            raise outcome.CouldNotLook(f"the appliance was not expected to answer {path}")
+        return answer(path)
+
+    return sources.Sources(
+        kubectl=fake_kubectl,
+        talosctl=fake_talos,
+        metrics=fake_metrics,
+        appliance=fake_appliance,
+    )
 
 
 class SharedContract:
@@ -400,6 +462,8 @@ class SharedContract:
 
     def test_cli_smoke_runs_clean_over_stub(self):
         """One real `uv run` subprocess smoke test per member over `kubectl`/`talosctl` stubs."""
+        if not self.member.smoke:
+            self.skipTest("this member's production read is not a binary a PATH stub can stand in for")
         proc = self.run_audit(self.member, self.member.clean)
 
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -496,7 +560,7 @@ def load_ns_audit():
 
     importlib rather than a package import: `scripts/ns-audit.py` is a uv-run entry point, not
     a module in a package, and `SCRIPTS` is already on sys.path above so
-    its `audit_common` import resolves. The reason is the same one the audit contracts
+    its `outcome` import resolves. The reason is the same one the audit contracts
     share: one seam reads the tree (pure, offline, no cluster) and one reads
     the cluster, so the first can be asserted directly instead of through a subprocess.
 
@@ -519,7 +583,7 @@ def load_lancache():
 
 @contextlib.contextmanager
 def in_process():
-    """Capture stdout/stderr while calling an audit in-process through `audit_common.run_cli`."""
+    """Capture stdout/stderr while calling an audit in-process through `outcome.run_cli`."""
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         yield out, err

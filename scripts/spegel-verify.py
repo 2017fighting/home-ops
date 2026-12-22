@@ -33,10 +33,10 @@ spegel#66). A metric would need a new DaemonSet exporting the contents of a host
 a workload to babysit, to answer a question `talosctl read` answers directly.
 
 Usage:   mise run spegel-verify        (also the last step of `mise run tf-apply`)
-Exit:    the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: an empty node
+Exit:    the family's 0/1/2 (scripts/outcome.py), with this member's caveat: an empty node
          list is 2, and an unreadable node outranks a finding — the nodes that WERE read are
          still reported, but the run cannot be called clean.
-Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
+Streams: `emit` splits them (scripts/outcome.py): everything diagnostic on stderr except the
          single OK line, which is the only thing on stdout — so `mise run spegel-verify >
          /dev/null` still shows the report.
 Tests:   scripts/tests/test_spegel_verify.py holds its CLI contract against stubbed kubectl and
@@ -44,19 +44,18 @@ Tests:   scripts/tests/test_spegel_verify.py holds its CLI contract against stub
          stay distinct: clean, a node missing its config, and a node that could not be read.
 """
 
-import subprocess
 import sys
 from dataclasses import dataclass
 
-from audit_common import (
-    AuditError,
+from outcome import (
+    CouldNotLook,
     Outcome,
     Refusal,
     emit,
     refuse_empty,
     run_cli,
 )
-from clusterread import kubectl_json
+from sources import SOURCES, Sources
 from nodesmodel import Node, nodes_from_items
 
 PROGRAM = "spegel-verify"
@@ -81,12 +80,13 @@ CRI_NEEDLES = (
     ("config_path", MIRROR_DIR),
 )
 
-# talosctl surfaces a missing file as an RPC error carrying the OS error. That is a finding
-# (the config is gone); every other failure — a dial timeout, a bad endpoint, a certificate
-# error — is "could not look", which is a different answer and must not be folded into one.
-MISSING_FILE_MARKERS = ("no such file", "does not exist", "not found")
-
-READ_TIMEOUT_SECONDS = 60
+# THE TWO ANSWERS, and why the marker list moved. A missing file is this audit's FINDING (the
+# config is gone); every other failure — a dial timeout, a bad endpoint, a certificate error — is
+# "could not look", which is a different answer and must not be folded into one. That distinction
+# is now `sources.talos_file`'s: it answers `None` for a path the node does not have and raises
+# `CouldNotLook` for a node that cannot answer, so this member says what a missing file MEANS
+# without also carrying the OS's phrasing. The markers themselves live beside the verb
+# (`sources.MISSING_FILE_MARKERS`), which is where the knowledge of talosctl's wording belongs.
 
 
 @dataclass(frozen=True)
@@ -98,41 +98,26 @@ class Assessment:
     targets: tuple[Node, ...]
 
 
-def read(node: Node, path: str):
-    """(text, missing, error) for one file on one node.
+def mirror_findings(node: Node, *, read=SOURCES.talosctl) -> tuple[list[str], list[str]]:
+    """(findings, could_not_look) for the two file assertions on one node.
 
-    Exactly one of `text` and the other two is set: a file that is there, a file that is not
-    (a finding), or a node that could not be read (error string).
+    `read` is the Source's talosctl verb: `None` when the node does not have the path, a
+    `CouldNotLook` when the node cannot answer at all. The two are turned back into the
+    (text, missing, error) shape the rest of this function reads, at the one place that has to
+    know the difference.
     """
-    try:
-        proc = subprocess.run(
-            ["talosctl", "-n", node.address, "read", path],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=READ_TIMEOUT_SECONDS,
-        )
-    except FileNotFoundError as err:
-        raise AuditError("talosctl not found in PATH — run 'mise install'") from err
-    except subprocess.TimeoutExpired:
-        return None, False, f"talosctl read timed out after {READ_TIMEOUT_SECONDS}s"
-
-    if proc.returncode == 0:
-        return proc.stdout, False, None
-
-    detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-    first = detail[0] if detail else f"exit {proc.returncode}"
-    if any(marker in first.lower() for marker in MISSING_FILE_MARKERS):
-        return None, True, None
-    return None, False, first
-
-
-def mirror_findings(node: Node, *, read_fn=read) -> tuple[list[str], list[str]]:
-    """(findings, could_not_look) for the two file assertions on one node."""
     findings = []
     unreadable = []
 
-    text, missing, error = read_fn(node, HOSTS_FILE)
+    def fetch(path: str):
+        """(text, missing, error) from the Source's two answers — the port's shape, undone here."""
+        try:
+            text = read(node.address, path)
+        except CouldNotLook as err:
+            return None, False, str(err)
+        return (None, True, None) if text is None else (text, False, None)
+
+    text, missing, error = fetch(HOSTS_FILE)
     endpoint = f"http://{node.address}:{NODE_PORT}"
     if missing:
         findings.append(f"{node.name}: {HOSTS_FILE} is missing — this node has no mirror")
@@ -145,7 +130,7 @@ def mirror_findings(node: Node, *, read_fn=read) -> tuple[list[str], list[str]]:
             f"{node.name}: {HOSTS_FILE} does not name {endpoint} (mirror target is wrong or absent)"
         )
 
-    text, missing, error = read_fn(node, CRI_CONFIG)
+    text, missing, error = fetch(CRI_CONFIG)
     if missing:
         findings.append(f"{node.name}: {CRI_CONFIG} is missing — no CRI config at all")
     elif error:
@@ -204,7 +189,7 @@ def judge(
     items: list[dict],
     ds_data: dict,
     *,
-    read_fn=read,
+    read=SOURCES.talosctl,
 ) -> Assessment | Refusal:
     """Pure node + DaemonSet verification — total, so an empty or broken read is a value."""
     read_nodes = nodes_from_items(items)
@@ -216,7 +201,7 @@ def judge(
     findings: list[str] = []
     unreadable: list[str] = []
     for node in read_nodes.nodes:
-        node_findings, node_unreadable = mirror_findings(node, read_fn=read_fn)
+        node_findings, node_unreadable = mirror_findings(node, read=read)
         findings.extend(node_findings)
         unreadable.extend(node_unreadable)
     ds = daemonset_findings(ds_data)
@@ -278,12 +263,10 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main(*, kubectl=None, talos_read=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    read_talos = read if talos_read is None else talos_read
-    items = read_k8s("get", "nodes").get("items") or []
-    ds_data = read_k8s("-n", SPEGEL_NAMESPACE, "get", "daemonset")
-    judged = judge(items, ds_data, read_fn=read_talos)
+def main(*, reads: Sources = SOURCES) -> int:
+    items = reads.kubectl("get", "nodes").get("items") or []
+    ds_data = reads.kubectl("-n", SPEGEL_NAMESPACE, "get", "daemonset")
+    judged = judge(items, ds_data, read=reads.talosctl)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))
     return emit(PROGRAM, render(judged))

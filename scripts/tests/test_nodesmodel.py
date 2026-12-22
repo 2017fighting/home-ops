@@ -24,7 +24,7 @@ THE FOUR THINGS PINNED HERE, each because a caller's next line depends on it:
     crash (or a silent skip) is how a check reports clean over one it never asked about.
 
 WHAT IS DELIBERATELY NOT HERE: what an EMPTY read means. The two members disagree on
-purpose — `refuse_empty("nodes")` in the audit, `AuditError("no nodes found — pass --nodes")`
+purpose — `refuse_empty("nodes")` in the audit, `CouldNotLook("no nodes found — pass --nodes")`
 in the upgrade check — so each is asserted in its own suite (`test_spegel_verify.py`,
 `test_verify_images.py`) and neither is asserted here.
 

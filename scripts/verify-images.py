@@ -22,12 +22,12 @@ SEAMS:
     callables so offline contract tests exercise every failure mode without a cluster.
 
 Usage:  mise run verify-images [--talos vX.Y.Z] [--k8s vX.Y.Z] [--nodes a,b,c] [--dry-run]
-Exit:   the audit family's 0/1/2 (`scripts/audit_common.py`):
+Exit:   the audit family's 0/1/2 (`scripts/outcome.py`):
           0  verified everywhere (one OK line on stdout; `--dry-run` prints plan on stdout)
           1  at least one reference failed to pull (stderr only)
           2  could not look (missing tool, unreachable cluster, schematic drift, bad version)
 Streams: live progress, retries, heartbeats, and failures go to stderr; stdout carries only the
-         final `OK` line (or `--dry-run` plan), matching `audit_common.emit`.
+         final `OK` line (or `--dry-run` plan), matching `outcome.emit`.
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from audit_common import AuditError, Outcome, emit, run_cli  # noqa: E402
-from clusterread import kubectl_json  # noqa: E402
+from outcome import CouldNotLook, Outcome, emit, run_cli  # noqa: E402
+from sources import kubectl_json  # noqa: E402
 import nodesmodel  # noqa: E402
 import reporead  # noqa: E402
 import tfread  # noqa: E402
@@ -125,11 +125,11 @@ class Assessment:
 
 
 def normalize_version(raw: str) -> str:
-    """Normalize `X.Y.Z` or `vX.Y.Z` to `vX.Y.Z`, raising `AuditError` otherwise."""
+    """Normalize `X.Y.Z` or `vX.Y.Z` to `vX.Y.Z`, raising `CouldNotLook` otherwise."""
     text = raw.strip()
     m = _VERSION_RE.fullmatch(text)
     if not m:
-        raise AuditError(f"invalid version {raw!r}: expected vX.Y.Z")
+        raise CouldNotLook(f"invalid version {raw!r}: expected vX.Y.Z")
     major, minor, patch = (int(part) for part in m.groups())
     return f"v{major}.{minor}.{patch}"
 
@@ -145,13 +145,13 @@ def _read_text(path: pathlib.Path, label: str) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except OSError as err:
-        raise AuditError(f"cannot read {label}: {err}") from err
+        raise CouldNotLook(f"cannot read {label}: {err}") from err
 
 
 def _extract_single_schematic(text: str, source: str) -> str:
     ids = sorted(set(_INSTALLER_SCHEMATIC_RE.findall(text)))
     if len(ids) != 1:
-        raise AuditError(
+        raise CouldNotLook(
             f"{source}: expected 1 Image Factory installer schematic id, found {len(ids)} ({ids})"
         )
     return ids[0]
@@ -161,17 +161,17 @@ def _read_output_schematic(outputs_text: str) -> str:
     """The one output this check cross-cuts, read by the shared HCL reader (`tfread`)."""
     body = tfread.hcl_output_body(tfread.hcl_without_comments(outputs_text), "talos_schematic_id")
     if body.reason is tfread.Reason.UNBALANCED:
-        raise AuditError('terraform/outputs.tf: `output "talos_schematic_id"` braces do not balance')
+        raise CouldNotLook('terraform/outputs.tf: `output "talos_schematic_id"` braces do not balance')
     if body.value is None:
-        raise AuditError('terraform/outputs.tf: missing `output "talos_schematic_id"`')
+        raise CouldNotLook('terraform/outputs.tf: missing `output "talos_schematic_id"`')
     attrs = tfread.hcl_attrs(body.value)
     if not attrs.ok or attrs.value is None:
-        raise AuditError(
+        raise CouldNotLook(
             f'terraform/outputs.tf: cannot parse `output "talos_schematic_id"`: {attrs.detail}'
         )
     val = tfread.unquote(attrs.value.get("value", ""))
     if not val or not re.fullmatch(r"[0-9a-f]{64}", val):
-        raise AuditError(
+        raise CouldNotLook(
             f'terraform/outputs.tf: `talos_schematic_id` value {val!r} is not a 64-hex schematic id'
         )
     return val
@@ -191,12 +191,12 @@ def read_schematics(repo_root: pathlib.Path = REPO) -> Schematics:
 
     output_id = _read_output_schematic(_read_text(outputs_path, "terraform/outputs.tf"))
     if output_id != base:
-        raise AuditError(
+        raise CouldNotLook(
             f"schematic mismatch: terraform/control-plane.yaml.tpl has {base} but "
             f"terraform/outputs.tf `talos_schematic_id` has {output_id}"
         )
     if base == nvidia:
-        raise AuditError(
+        raise CouldNotLook(
             f"terraform/control-plane.yaml.tpl and terraform/main.tf both declare {base}; "
             "expected distinct base and nvidia schematic ids"
         )
@@ -207,7 +207,7 @@ def parse_talos_client_version(output: str) -> str:
     """Extract normalized `vX.Y.Z` from `talosctl version --client --short`."""
     m = _TALOS_CLIENT_VERSION_RE.search(output)
     if not m:
-        raise AuditError("cannot read the talosctl client version")
+        raise CouldNotLook("cannot read the talosctl client version")
     return normalize_version(m.group(1))
 
 
@@ -215,10 +215,10 @@ def parse_k8s_server_version(doc: Mapping[str, object]) -> str:
     """Extract normalized `vX.Y.Z` from `kubectl version -o json`."""
     server = doc.get("serverVersion")
     if not isinstance(server, Mapping):
-        raise AuditError("cannot read the cluster's k8s version (kubectl version -o json)")
+        raise CouldNotLook("cannot read the cluster's k8s version (kubectl version -o json)")
     git_ver = server.get("gitVersion")
     if not isinstance(git_ver, str) or not git_ver:
-        raise AuditError("cannot read serverVersion.gitVersion from kubectl version")
+        raise CouldNotLook("cannot read serverVersion.gitVersion from kubectl version")
     return normalize_version(git_ver)
 
 
@@ -232,9 +232,9 @@ def node_addresses(items: Sequence[Mapping[str, object]]) -> tuple[str, ...]:
     """
     read = nodesmodel.nodes_from_items(items)
     if (why := read.reason()) is not None:
-        raise AuditError(why)
+        raise CouldNotLook(why)
     if not read.nodes:
-        raise AuditError("no nodes found — pass --nodes")
+        raise CouldNotLook("no nodes found — pass --nodes")
     return read.addresses
 
 
@@ -242,7 +242,7 @@ def parse_nodes_arg(raw: str) -> tuple[str, ...]:
     """Split comma- or space-separated `--nodes` / `NODES` override."""
     nodes = tuple(part for part in re.split(r"[,\s]+", raw.strip()) if part)
     if not nodes:
-        raise AuditError("no nodes found — pass --nodes")
+        raise CouldNotLook("no nodes found — pass --nodes")
     return nodes
 
 
@@ -290,10 +290,10 @@ def default_fetch_stable_k8s(
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, OSError) as err:
-        raise AuditError(f"cannot fetch {url}: {err}") from err
+        raise CouldNotLook(f"cannot fetch {url}: {err}") from err
     line = _last_non_empty_line(body)
     if not line:
-        raise AuditError(f"empty response from {url}")
+        raise CouldNotLook(f"empty response from {url}")
     return line
 
 
@@ -313,12 +313,12 @@ def k8s_minor_chain(
     live_major, live_minor = minor_key(live_norm)
     target_major, target_minor = minor_key(target_norm)
     if (target_major, target_minor) < (live_major, live_minor):
-        raise AuditError(
+        raise CouldNotLook(
             f"target k8s {target_norm} is older than the cluster's {live_norm} — downgrades are not "
             "this script's job (see the plan's Rollback section)"
         )
     if target_major != live_major:
-        raise AuditError(
+        raise CouldNotLook(
             f"target k8s {target_norm} crosses major version from {live_norm} — refusing to guess"
         )
     if target_minor == live_minor:
@@ -331,7 +331,7 @@ def k8s_minor_chain(
         def _fetch_once(m: int = minor) -> tuple[int, str]:
             try:
                 return 0, fetch_stable(live_major, m)
-            except AuditError as err:
+            except CouldNotLook as err:
                 return 1, str(err)
 
         rc, output = _retry_operation(
@@ -343,7 +343,7 @@ def k8s_minor_chain(
             err_stream=err_stream,
         )
         if rc != 0:
-            raise AuditError(
+            raise CouldNotLook(
                 f"cannot resolve the latest patch of {live_major}.{minor} ({output}) — "
                 "this derivation needs outbound HTTPS; retry when dl.k8s.io answers"
             )
@@ -360,7 +360,7 @@ def parse_k8s_bundle(bundle_text: str, version: str) -> list[str]:
         for line in lines:
             if line.startswith(prefix):
                 return line
-        raise AuditError(f"talosctl reported no {label} for {version} — refusing to verify a guess")
+        raise CouldNotLook(f"talosctl reported no {label} for {version} — refusing to verify a guess")
 
     refs = [_first_match(f"registry.k8s.io/{img}:", img) for img in K8S_IMAGES]
     refs.append(_first_match("ghcr.io/siderolabs/kubelet:", "kubelet image"))
@@ -391,7 +391,7 @@ def build_plan(
     k8s_norm = normalize_version(target_k8s) if target_k8s else live_norm
 
     if minor_key(client_norm) != minor_key(talos_norm):
-        raise AuditError(
+        raise CouldNotLook(
             f"talosctl {client_norm} cannot say which etcd/{talos_norm} ships — 'mise install' "
             "the talosctl that matches the target minor (the upgrade plan's preflight requires it anyway)"
         )
@@ -418,7 +418,7 @@ def build_plan(
         def _bundle_once(ver: str = step) -> tuple[int, str]:
             try:
                 return 0, fetch_bundle(ver)
-            except AuditError as err:
+            except CouldNotLook as err:
                 return 1, str(err)
 
         rc, bundle_out = _retry_operation(
@@ -430,7 +430,7 @@ def build_plan(
             err_stream=err_stream,
         )
         if rc != 0:
-            raise AuditError(
+            raise CouldNotLook(
                 f"cannot read the k8s image bundle for {step} (talosctl {client_norm}): {bundle_out}"
             )
         for ref in parse_k8s_bundle(bundle_out, step):
@@ -485,7 +485,7 @@ def _run_talosctl_pull(
                 stderr=subprocess.STDOUT,
             )
         except FileNotFoundError as err:
-            raise AuditError("talosctl not found in PATH — run 'mise install'") from err
+            raise CouldNotLook("talosctl not found in PATH — run 'mise install'") from err
 
         start = monotonic_fn()
         next_hb = start + heartbeat if heartbeat > 0 else float("inf")
@@ -584,7 +584,7 @@ def verify_plan(
 
 
 def render(assessment: Assessment) -> Outcome:
-    """Project `Assessment` into `audit_common.Outcome`."""
+    """Project `Assessment` into `outcome.Outcome`."""
     failed = assessment.failed
     total = len(assessment.plan.refs)
     node_count = len(assessment.plan.nodes)
@@ -614,12 +614,12 @@ def _talosctl_client_version() -> str:
             check=False,
         )
     except FileNotFoundError as err:
-        raise AuditError(
+        raise CouldNotLook(
             "talosctl not found in PATH — run 'mise install' in the checkout "
             "(mise tools are project-scoped)"
         ) from err
     if proc.returncode != 0:
-        raise AuditError("cannot read the talosctl client version")
+        raise CouldNotLook("cannot read the talosctl client version")
     return parse_talos_client_version(proc.stdout)
 
 
@@ -633,12 +633,12 @@ def _talosctl_k8s_bundle(version: str) -> str:
             timeout=60.0,
         )
     except FileNotFoundError as err:
-        raise AuditError("talosctl not found in PATH — run 'mise install'") from err
+        raise CouldNotLook("talosctl not found in PATH — run 'mise install'") from err
     except subprocess.TimeoutExpired as err:
-        raise AuditError(f"talosctl image k8s-bundle {version} timed out") from err
+        raise CouldNotLook(f"talosctl image k8s-bundle {version} timed out") from err
     if proc.returncode != 0:
         detail = _last_non_empty_line(proc.stderr or proc.stdout)
-        raise AuditError(detail or f"talosctl exited {proc.returncode}")
+        raise CouldNotLook(detail or f"talosctl exited {proc.returncode}")
     return proc.stdout
 
 
@@ -648,7 +648,7 @@ def _env_positive_int(env: Mapping[str, str], name: str, default: int) -> int:
         return default
     if raw.isdigit() and int(raw) >= 1:
         return int(raw)
-    raise AuditError(f"{name}={raw!r} must be a positive integer")
+    raise CouldNotLook(f"{name}={raw!r} must be a positive integer")
 
 
 def _env_positive_float(env: Mapping[str, str], name: str, default: float) -> float:
@@ -658,9 +658,9 @@ def _env_positive_float(env: Mapping[str, str], name: str, default: float) -> fl
     try:
         val = float(raw)
     except ValueError as err:
-        raise AuditError(f"{name}={raw!r} must be a positive number") from err
+        raise CouldNotLook(f"{name}={raw!r} must be a positive number") from err
     if val <= 0:
-        raise AuditError(f"{name}={raw!r} must be positive")
+        raise CouldNotLook(f"{name}={raw!r} must be positive")
     return val
 
 
@@ -679,7 +679,7 @@ def _parse_args(argv: Sequence[str] | None, env: Mapping[str, str]) -> argparse.
     except SystemExit as err:
         if err.code == 0:
             raise
-        raise AuditError(f"invalid arguments (exit {err.code}; see --help)") from None
+        raise CouldNotLook(f"invalid arguments (exit {err.code}; see --help)") from None
 
 
 def main(
@@ -699,12 +699,12 @@ def main(
     args = _parse_args(argv, env)
 
     if which("talosctl") is None:
-        raise AuditError(
+        raise CouldNotLook(
             "talosctl not found in PATH — run 'mise install' in the checkout "
             "(mise tools are project-scoped)"
         )
     if which("kubectl") is None:
-        raise AuditError(
+        raise CouldNotLook(
             "kubectl not found in PATH — run 'mise install' in the checkout "
             "(mise tools are project-scoped)"
         )

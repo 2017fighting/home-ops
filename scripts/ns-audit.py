@@ -15,7 +15,7 @@ wrong with any manifest, so every check stayed green while the cluster accumulat
 THE TWO BEHAVIOURS THE BASH ORIGINAL WAS BUILT AROUND, both kept exactly:
 
   - a failed read is NEVER a finding. That distinction is the whole reason the family has three
-    exit codes rather than two, and it is argued once in scripts/audit_common.py. The bash version
+    exit codes rather than two, and it is argued once in scripts/outcome.py. The bash version
     broke it twice; the second break (a failed `kubectl get ns` exiting 1 under `set -e` with
     `pipefail`, i.e. a broken read reading as a detection) is now unreachable rather than merely
     pinned, because the read goes through kubectl_json and that can only exit 2.
@@ -84,22 +84,22 @@ it — the same moment it becomes pushable. A root that is not a git checkout is
 2, `Unreadable`), not a walk: a fallback to the tree would be the second reader again.
 
 THE SEAM. `declared_namespaces(root)` is the whole offline half — pure filesystem, no cluster —
-and `main()` is the whole cluster half, reading through `audit_common.kubectl_json` and nothing
+and `main()` is the whole cluster half, reading through the Source's `kubectl` verb and nothing
 else. #334 exists for that split: the contract suite now crosses the seam (a temporary manifest
 tree for the derivation, a stubbed kubectl for the read) instead of stubbing a shell script's
 pipelines and its space-delimited hand-off, and the allow-list became assertable data. It also
-ended the family's one member that could not import audit_common at all. Since #450 the cluster
+ended the family's one member that could not import outcome at all. Since #450 the cluster
 half is split again the way every member's is: `judge()` is the pure judgement (total, so a read
 that came back empty is a `Refusal` value), `render()` writes this audit's sentences, and `main()`
 is the only place that reads the cluster.
 
 Usage:  mise run ns-audit
-Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: 2 also covers
+Exit:   the family's 0/1/2 (scripts/outcome.py), with this member's caveat: 2 also covers
         the App Registry or git's index being unreadable (there is no declaration set without
         them) and a declared set that derives empty. A manifest this script cannot PARSE is not
         in that list — it is skipped on purpose (a file this script cannot read is lint's problem,
         and lint fails the push over it), which is why the derived set is also asserted non-empty.
-Streams: `emit` splits them (scripts/audit_common.py): the single OK line on stdout, everything
+Streams: `emit` splits them (scripts/outcome.py): the single OK line on stdout, everything
         diagnostic on stderr — so `mise run ns-audit > /dev/null` still shows the report.
 Tests:  scripts/tests/test_ns_audit.py, offline, in scripts/validate.sh: the shared CLI contract
         against a stubbed kubectl (NsAuditContract), and — by importing this module — the
@@ -109,11 +109,10 @@ Tests:  scripts/tests/test_ns_audit.py, offline, in scripts/validate.sh: the sha
 
 import os
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 
-from audit_common import (
-    AuditError,
+from outcome import (
+    CouldNotLook,
     Outcome,
     Refusal,
     emit,
@@ -121,15 +120,11 @@ from audit_common import (
     refuse_empty,
     run_cli,
 )
-from clusterread import (
-    kubectl_json,
-    load_yaml_docs,
-    tracked_yaml_docs,
-    try_kubectl_json,
-)
+from manifests import load_yaml_docs, tracked_yaml_docs
+from sources import SOURCES, Sources
 
 # The git reader (`reporead.git_ls_files` & `reporead.resourceset_inputs`, via
-# `audit_common.tracked_yaml_docs` for the file walk): ONE `git ls-files` between every tool that
+# `manifests.tracked_yaml_docs` for the file walk): ONE `git ls-files` between every tool that
 # reads the tree, so untracked files never mask orphaned cluster namespaces (#330). The reader is
 # `scripts/reporead.py` rather than the lint's module — this audit is not the lint, and until
 # 2026-12-05 it imported `lintrepo` and translated that module's `CannotRun` here.
@@ -206,16 +201,16 @@ def namespace_documents(root: str) -> set[str]:
 def registry_rows(root: str) -> set[str]:
     """The namespace each App Registry row renders — the row IS the declaration.
 
-    Verifies the registry is tracked in git's index and raises AuditError if untracked or
+    Verifies the registry is tracked in git's index and raises CouldNotLook if untracked or
     unreadable: unlike a manifest, an absent or unreadable registry means 27 of this repo's 42
     namespaces vanish and report as orphans, which is a broken run, not a finding.
     """
     try:
         tracked = reporead.git_ls_files(root)
     except reporead.RepoReadError as err:
-        raise AuditError(f"not a git checkout, or git could not list it: {err.err}") from err
+        raise CouldNotLook(f"not a git checkout, or git could not list it: {err.err}") from err
     if "clusters/home/app-registry.yaml" not in tracked:
-        raise AuditError("clusters/home/app-registry.yaml is not tracked in git's index")
+        raise CouldNotLook("clusters/home/app-registry.yaml is not tracked in git's index")
     documents = load_yaml_docs(os.path.join(root, REGISTRY), program_hint=PROGRAM)
     names: set[str] = set()
     for doc in documents:
@@ -232,7 +227,7 @@ def declared_namespaces(root: str = REPOSITORY) -> set[str]:
 
     The offline half of this audit, and the seam the contract suite crosses: `root` is a
     parameter so a test can point it at a temporary CHECKOUT instead of this one, and the
-    function never touches the cluster. Raises `AuditError` for the inputs whose absence is a
+    function never touches the cluster. Raises `CouldNotLook` for the inputs whose absence is a
     broken run rather than a skip: the registry and git's index.
     """
     return namespace_documents(root) | registry_rows(root)
@@ -285,16 +280,24 @@ def custom_types(listing: dict) -> list[str]:
     return [n for n in names if n not in BUILTIN_KINDS_IN_CUSTOM_PASS]
 
 
-def contents_of(
-    namespace: str,
-    *,
-    fetch: Callable[..., tuple[dict | None, str | None]] = try_kubectl_json,
-) -> tuple[int | None, str | None]:
+def contents_of(namespace: str, *, reads: Sources = SOURCES) -> tuple[int | None, str | None]:
     """(how many objects live in one namespace, None), or (None, reason it could not be read).
 
     Two passes, and the second only on the 0 path — see this module's docstring for why the cheap
     pass is not allowed to be the last word on the word "empty".
+
+    A namespace this cannot read is a WARNING on an already-found namespace, not a refusal of the
+    whole audit, so the tolerance lives here at the call site rather than in the port: the Source
+    offers one raising verb, and this is the one judge that decides an unanswered detail is still
+    worth reporting. That is the same call `CONTEXT.md` "Outcome" makes about a refused detail.
     """
+
+    def fetch(*args: str) -> tuple[dict | None, str | None]:
+        try:
+            return reads.kubectl(*args), None
+        except CouldNotLook as err:
+            return None, str(err)
+
     listed, reason = fetch("get", COUNTED_KINDS, "-n", namespace)
     if listed is None:
         return None, reason
@@ -387,14 +390,16 @@ def render(assessment: Assessment, contents: dict[str, tuple[int | None, str | N
     )
 
 
-def main(*, kubectl=None, try_kubectl=None, declared_fn=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    fetch_k8s = try_kubectl_json if try_kubectl is None else try_kubectl
-    derive_ns = declared_namespaces if declared_fn is None else declared_fn
+def main(*, root: str = REPOSITORY, reads: Sources = SOURCES) -> int:
+    """Derive from the checkout at `root`, judge the cluster, report.
+
+    `root` is an input rather than a Source: the checkout is what this member JUDGES, and the
+    empty-checkout case proves the no-read-when-blank rule end to end without binding a global.
+    """
     try:
-        declared = derive_ns()
-    except AuditError as err:
-        raise AuditError(
+        declared = declared_namespaces(root)
+    except CouldNotLook as err:
+        raise CouldNotLook(
             f"cannot derive the declared set — the App Registry, or git's index ({err})"
         ) from err
 
@@ -404,10 +409,10 @@ def main(*, kubectl=None, try_kubectl=None, declared_fn=None) -> int:
         # when there is nothing to judge.
         return emit(PROGRAM, Outcome.from_refusal(refuse_blank_derivation("namespaces")))
 
-    judged = judge(read_k8s("get", "ns").get("items") or [], declared)
+    judged = judge(reads.kubectl("get", "ns").get("items") or [], declared)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))
-    contents = {name: contents_of(name, fetch=fetch_k8s) for name in judged.undeclared}
+    contents = {name: contents_of(name, reads=reads) for name in judged.undeclared}
     return emit(PROGRAM, render(judged, contents))
 
 

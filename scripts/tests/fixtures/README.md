@@ -9,7 +9,7 @@ tests stay offline and can ride `validate.sh`.
 ## What the stub serves, and what it refuses
 
 The stub answers the one shape the family asks for — `-o json`, the format
-`audit_common.kubectl_json` reads — and it fails loudly on anything else, including a resource
+`outcome.kubectl_json` reads — and it fails loudly on anything else, including a resource
 it has no fixture for. Until #334 it also rendered a jsonpath name list, a `--no-headers` table
 and the `cluster-info` preflight, because ns-audit was bash and read the cluster three other
 ways; the member is Python now, so those went with the script rather than lingering as calls
@@ -174,14 +174,14 @@ the "clean" case into a finding and the test failure will look like a real bug.
 
 `audit/<program>/<clean|finding>.json` is one member's whole output — `exit`, `stdout` and
 `stderr` — for the two cases the shared contract runs. They were captured from the CLIs as they
-stood BEFORE #450 (the refactor that moved the report into `audit_common`), so the family's
+stood BEFORE #450 (the refactor that moved the report into `outcome`), so the family's
 `test_the_recorded_clean_and_finding_output_is_unchanged` is a real before/after: same verdicts,
 same bytes, one protocol instead of seven. Six programmes are recorded, one directory each;
 `render-namespace-check`'s went with the member in #477 — its subject was a directory of renders,
 which the build-root renderer now judges as it produces them.
 
 The **empty-read** case is deliberately not recorded. #450 unified its six phrasings to the two
-family templates in `audit_common` (`refuse_empty`, `refuse_blank_derivation`), so those lines
+family templates in `outcome` (`refuse_empty`, `refuse_blank_derivation`), so those lines
 are the one place the output is allowed to differ; the shared contract still pins the exit code
 and the member-specific subject there.
 

@@ -35,18 +35,25 @@ code, and over-requests are a clean run by design.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Mapping
-import json
 import sys
 
-from audit_common import AuditError
-from audit_common import Outcome
-from audit_common import emit
-import lookups
+from outcome import Outcome
+from outcome import Refusal
+from outcome import emit
+from outcome import refuse_empty
+from outcome import run_cli
+from sources import SOURCES
+from sources import Sources
 
 PROGRAM = "sizing-audit"
 WINDOW_SECONDS = 7 * 24 * 3600
+# THE UNIT THAT WAS WRONG. A window is `samples × 5 min`, so it is HOURS once the minutes are
+# divided by 60 — and both comparisons below used to divide the seven-day threshold by 60 too,
+# which compares hours against minutes: every container looked short of the window, so the sample
+# debt note and its `window=<n>h` tag fired for every workload, always. Found by the shared
+# harness 2026-12-22, the first time a 7-day fixture was ever run through this member (#44).
+WINDOW_HOURS = WINDOW_SECONDS / 3600
 BURST = 1.15
 OVER_RATIO = 1.5
 
@@ -70,30 +77,6 @@ QUERIES = {
 }
 
 
-class ReadError(Exception):
-    """The metrics could not be read — a `could-not-look`, never a finding."""
-
-
-def query(expr: str) -> list[Mapping[str, object]]:
-    """One PromQL read, through `scripts/lookups.py` rather than a second copy of the store's address.
-
-    The store's Service name and port are named ONCE in this repo (`lookups.METRICS`), and
-    `scripts/tests/test_lookups.py` asserts that — a hardcoded copy here would make this tool the
-    second place to edit when the metrics store moves, and the wizard's stale port is the recorded
-    cost of exactly that. `lookups.prom` raises `AuditError` for every "could not look", which is
-    translated into this member's `ReadError` and then into exit 2.
-    """
-    try:
-        body = json.loads(lookups.prom(expr))
-    except AuditError as err:
-        raise ReadError(str(err)) from err
-    except json.JSONDecodeError as err:
-        raise ReadError(f"the metrics store returned non-JSON: {err}") from err
-    if body.get("status") != "success":
-        raise ReadError(f"query failed: {body.get('error', 'no error field')}")
-    return body["data"]["result"]
-
-
 def series(result: list[Mapping[str, object]]) -> dict[tuple[str, str, str], float]:
     """`{(namespace, pod, container): value}`, refusing a series without the full key."""
     out: dict[tuple[str, str, str], float] = {}
@@ -106,15 +89,22 @@ def series(result: list[Mapping[str, object]]) -> dict[tuple[str, str, str], flo
     return out
 
 
-def classify(reads: Mapping[str, list[Mapping[str, object]]]) -> Outcome:
-    """The whole judgement, pure: reads in, `Outcome` out. Tests drive this without a cluster."""
+def classify(reads: Mapping[str, list[Mapping[str, object]]]) -> Outcome | Refusal:
+    """The whole judgement, pure: reads in, `Outcome` or `Refusal` out. No cluster, no store.
+
+    One pass rather than a judge/render pair, because this member's presentation IS its
+    judgement — but the family's other half is honoured all the same: an input that cannot
+    support a clean answer is RETURNED as a `Refusal` (`refuse_empty` for the empty read, and
+    this member's own sentence for requests that came back with no usage series beside them),
+    never raised, so `run_cli` stays the only thing that turns an environment failure into 2.
+    """
     cpu_req = series(reads["cpu_request"])
     mem_req = series(reads["mem_request"])
     cpu_p99 = series(reads["cpu_p99"])
     mem_p99 = series(reads["mem_p99"])
     samples = series(reads["cpu_samples"])
     if not cpu_req and not mem_req:
-        raise ReadError("no container requests came back — refusing to report a clean cluster off an empty read")
+        return refuse_empty("container requests")
 
     under: list[str] = []
     over: list[str] = []
@@ -133,7 +123,7 @@ def classify(reads: Mapping[str, list[Mapping[str, object]]]) -> Outcome:
             want = used[key] * BURST
             # The window rides on the line it qualifies, not in a wall of its own: a reader looking
             # at a number decides whether to act on it, and "28h" is the reason to wait.
-            tag = f" (window={window:.0f}h)" if 0 < window < WINDOW_SECONDS / 60 else ""
+            tag = f" (window={window:.0f}h)" if 0 < window < WINDOW_HOURS else ""
             where = f"{key[0]}/{key[1]}/{key[2]}"
             # 2 % of slack, not 0.01 %: at Mi granularity the alternative reports a container as
             # "under" by 0.2 Mi (measured on truenas-csi's csi-attacher), which is rounding, not drift.
@@ -144,12 +134,14 @@ def classify(reads: Mapping[str, list[Mapping[str, object]]]) -> Outcome:
                 over.append(f"{where}: {resource} request {fmt(have[key])} is {ratio:.1f}× the measured need ({fmt(want)}){tag}")
 
     if not checked:
-        raise ReadError("requests came back but no container had a matching usage series")
+        # Not an empty read: the requests answered and nothing measures against them, which is
+        # a cluster the window cannot size rather than a store that said nothing.
+        return Refusal(reason="requests came back but no container had a matching usage series")
 
     # ONE line of sample debt, not one per container: on 2026-12-09 the metrics store itself was
     # only 4.3 days old (its PVC was recreated on 12-05), so EVERY workload was short of 7 days and
     # a per-container note was 50 lines of the same sentence.
-    short = [w for w in windows if w < WINDOW_SECONDS / 60]
+    short = [w for w in windows if w < WINDOW_HOURS]
     notes: tuple[str, ...] = ()
     if short:
         notes = (
@@ -169,7 +161,7 @@ def classify(reads: Mapping[str, list[Mapping[str, object]]]) -> Outcome:
             ),
         )
     return Outcome.clean(
-        f"sizing-audit: OK — no under-requested container across {checked} checked; {len(over)} over-requested",
+        f"OK — no under-requested container across {checked} checked; {len(over)} over-requested",
         notes=notes,
         warnings=tuple(over),
     )
@@ -183,14 +175,13 @@ def mebi(bytes_: float) -> str:
     return f"{round(bytes_ / 2**20)}Mi"
 
 
-def main(read: Callable[[str], list[Mapping[str, object]]] = query) -> int:
-    try:
-        reads = {name: read(expr) for name, expr in QUERIES.items()}
-        outcome = classify(reads)
-    except ReadError as err:
-        outcome = Outcome.could_not_look(f"cannot read VictoriaMetrics through the apiserver proxy: {err}")
-    return emit(PROGRAM, outcome)
+def main(*, reads: Sources = SOURCES) -> int:
+    """Read the five queries through the Source, judge, report. No exit code of its own."""
+    judged = classify({name: reads.metrics(expr) for name, expr in QUERIES.items()})
+    if isinstance(judged, Refusal):
+        return emit(PROGRAM, Outcome.from_refusal(judged))
+    return emit(PROGRAM, judged)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(PROGRAM, main))

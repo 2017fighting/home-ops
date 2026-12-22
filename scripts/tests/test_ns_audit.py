@@ -37,7 +37,8 @@ from auditharness import (  # noqa: E402
     library,
     load_ns_audit,
 )
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
+import sources  # noqa: E402
 
 # A namespace name nothing in this repo declares and nothing allow-lists, so the namespace
 # audit has to report it. Deliberately one no real cluster would have, so a fixture that ever
@@ -46,7 +47,7 @@ UNDECLARED = "zz-audit-test-declared-nowhere"
 
 # ns-audit (#74, #334). The original of the family, and the last to become a Python
 # member: it was bash, reinstating the contract by hand, until #334 gave it the same
-# single read verb as the rest (audit_common.kubectl_json) and made its derivation
+# single read verb as the rest (outcome.kubectl_json) and made its derivation
 # importable. `primary` is therefore the namespaces read itself — there is no
 # `cluster-info` preflight any more, because the read IS the reachability test and its
 # failure already says "could not look".
@@ -81,20 +82,19 @@ MEMBER = Member(
 class NsAuditContract(SharedContract, AuditCase):
     member = MEMBER
 
-    def test_the_member_reaches_the_cluster_only_through_the_shared_read_verb(self):
+    def test_the_member_reaches_the_cluster_only_through_the_source_record(self):
         """Acceptance criterion 3, stated as an identity rather than as a behaviour.
 
-        The audit is a Python member now, so it must import the family's read verb rather than
-        shell out: `kubectl_json` IS this module's `kubectl_json`, and the module has no
+        The audit is a Python member now, so it must take the family's Source record rather than
+        shell out: the `SOURCES` it defaults to IS this module's `SOURCES`, and the module has no
         `subprocess` attribute at all — i.e. there is no second path to the cluster for the tests
         to miss. Until #334 this could not be true, which is why the stub had to serve a jsonpath
         name list, a `--no-headers` table and a `cluster-info` preflight.
         """
         ns = load_ns_audit()
-        import clusterread
 
-        self.assertIs(ns.kubectl_json, clusterread.kubectl_json)
-        self.assertFalse(hasattr(ns, "subprocess"), "ns-audit must not reach anything but kubectl_json")
+        self.assertIs(ns.SOURCES, sources.SOURCES)
+        self.assertFalse(hasattr(ns, "subprocess"), "ns-audit must not reach anything but its Sources")
 
     def test_a_failed_namespace_read_is_exit_2_not_a_finding(self):
         """The bug this case found in the bash member, now unreachable by construction.
@@ -111,34 +111,6 @@ class NsAuditContract(SharedContract, AuditCase):
         self.assertEqual(proc.returncode, 2, proc.stdout)
         self.assertEqual(proc.stdout, "")
         self.assertIn("kubectl get ns failed", proc.stderr)
-
-    def test_an_empty_derivation_is_a_broken_script_not_a_clean_cluster(self):
-        """Acceptance criterion 2's first half, and the guard the bash member learned to need.
-
-        Verified on the bash original: without the guard an empty derivation reports every
-        namespace as undeclared and exits 1 — the right DIRECTION (nothing passes silently) with
-        the wrong diagnosis, sending the reader after orphans that do not exist. The guard runs
-        before the cluster read, which is why this case can run the entry point in-process: there
-        is nothing yet for a stubbed kubectl to answer.
-        """
-        ns = load_ns_audit()
-
-        def no_read(*args):
-            raise AssertionError("a blank derivation must not read the cluster")
-
-        ns.declared_namespaces = lambda root=None: set()
-        ns.kubectl_json = no_read
-        try:
-            with in_process() as (out, err):
-                rc = audit_common.run_cli(ns.PROGRAM, ns.main)
-        finally:
-            del ns.declared_namespaces  # the module-global, restored for any later case
-            del ns.kubectl_json
-
-        self.assertEqual(rc, 2)
-        self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
-        self.assertIn("this script is broken, not the cluster", err.getvalue())
-        self.assertTrue(err.getvalue().startswith("ns-audit: "), err.getvalue())
 
     def test_ok_line_names_the_live_count(self):
         """The shape is the shared test's business; this pins what the line has to say.
@@ -333,6 +305,38 @@ class NsAuditDerivation(CheckoutCase):
         )
         self.stage("clusters/home/app-registry.yaml")
 
+    def test_an_empty_derivation_is_a_broken_script_and_reads_nothing(self):
+        """Acceptance criterion 2's first half, and the guard the bash member learned to need.
+
+        Verified on the bash original: without the guard an empty derivation reports every
+        namespace as undeclared and exits 1 — the right DIRECTION (nothing passes silently) with
+        the wrong diagnosis, sending the reader after orphans that do not exist.
+
+        BOTH HALVES ARE REAL HERE, which is why this case lives with the derivation cases after the
+        Source port: `root` is an EMPTY temporary checkout, so the blank derivation is produced by
+        the derivation itself rather than by substituting it, and every verb of the recorder raises
+        if it is called — so "no read happens when there is nothing to judge" is proved rather than
+        assumed. Before the port this case bound `declared_namespaces` and `kubectl_json` on the
+        module, a substitution that also hid whether a read had happened.
+        """
+
+        def no_read(*args):
+            raise AssertionError("a blank derivation must not read the cluster")
+
+        blind = sources.Sources(
+            kubectl=no_read,
+            talosctl=lambda address, path: None,
+            metrics=lambda expr: [],
+            appliance=lambda path: None,
+        )
+        ns = load_ns_audit()
+        with in_process() as (out, err):
+            rc = outcome.run_cli(ns.PROGRAM, lambda: ns.main(root=str(self.root), reads=blind))
+
+        self.assertEqual(rc, 2)
+        self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
+        self.assertIn("this script is broken, not the cluster", err.getvalue())
+
     def test_a_namespace_document_anywhere_in_the_manifest_trees_is_a_declaration(self):
         """Found by what a manifest SAYS, not by its filename — lint's own rule for this kind.
 
@@ -478,7 +482,7 @@ class NsAuditDerivation(CheckoutCase):
                 "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nspec:\n  inputs: []\n",
                 encoding="utf-8",
             )
-            with self.assertRaises(audit_common.AuditError):
+            with self.assertRaises(outcome.CouldNotLook):
                 self.ns.declared_namespaces(plain)
 
     def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
@@ -504,7 +508,7 @@ class NsAuditDerivation(CheckoutCase):
         """
         (self.root / "clusters" / "home" / "app-registry.yaml").unlink()
 
-        with self.assertRaises(audit_common.AuditError):
+        with self.assertRaises(outcome.CouldNotLook):
             self.ns.declared_namespaces(str(self.root))
 
     def test_an_untracked_registry_is_rejected_not_read_from_disk(self):
@@ -513,7 +517,7 @@ class NsAuditDerivation(CheckoutCase):
         self.unstage("clusters/home/app-registry.yaml")
         self.assertTrue((self.root / "clusters/home/app-registry.yaml").is_file())
 
-        with self.assertRaises(audit_common.AuditError):
+        with self.assertRaises(outcome.CouldNotLook):
             self.ns.declared_namespaces(str(self.root))
 
 
@@ -591,16 +595,24 @@ class NsAuditInProcess(unittest.TestCase):
         self.assertEqual(assessed.undeclared, (UNDECLARED,))
 
         empty = ns.judge([], declared)
-        self.assertIsInstance(empty, audit_common.Refusal)
+        self.assertIsInstance(empty, outcome.Refusal)
         self.assertIn("the cluster returned no namespaces", empty.reason)
 
         blank = ns.judge(live_items, set())
-        self.assertIsInstance(blank, audit_common.Refusal)
+        self.assertIsInstance(blank, outcome.Refusal)
         self.assertIn("this script is broken, not the cluster", blank.reason)
+
+        def forbidden(*args):
+            raise outcome.CouldNotLook("namespaces is forbidden")
 
         count, reason = ns.contents_of(
             UNDECLARED,
-            fetch=lambda *args: (None, "namespaces is forbidden"),
+            reads=sources.Sources(
+                kubectl=forbidden,
+                talosctl=lambda address, path: None,
+                metrics=lambda expr: [],
+                appliance=lambda path: None,
+            ),
         )
         self.assertIsNone(count)
         self.assertEqual(reason, "namespaces is forbidden")

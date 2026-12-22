@@ -38,11 +38,11 @@ Scope is every container class a pod spec can carry — `initContainers` first,
 because that is where the k8tz injection lands and the reason a naive
 "spec.containers" walk reported the 2026-11-17 inventory as clean.
 
-Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: an empty read, or
+Exit:   the family's 0/1/2 (scripts/outcome.py), with this member's caveat: an empty read, or
         a read of only terminated pods, is exit 2 — a cluster the API answers for always has
         Running pods, so either shape is a broken read rather than a fact, and never a clean audit.
 
-Streams: `emit` splits them (scripts/audit_common.py): everything is diagnostic except the single
+Streams: `emit` splits them (scripts/outcome.py): everything is diagnostic except the single
 thing on stdout — so findings can be read as a work queue without losing the object coordinates.
 
 Usage:  mise run image-audit
@@ -57,8 +57,8 @@ still proves the interface even though it cannot prove the cluster.
 import sys
 from dataclasses import dataclass
 
-from audit_common import Outcome, Refusal, emit, refuse_empty, run_cli
-from clusterread import kubectl_json
+from outcome import Outcome, Refusal, emit, refuse_empty, run_cli
+from sources import SOURCES, Sources
 
 PROGRAM = "image-audit"
 
@@ -149,9 +149,9 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main(*, kubectl=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    listing = read_k8s("get", "pods", "-A")
+def main(*, reads: Sources = SOURCES) -> int:
+    """Read every pod, judge it, report. The environment arrives as `reads` (CONTEXT.md "Source")."""
+    listing = reads.kubectl("get", "pods", "-A")
     judged = judge(listing.get("items") or [])
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))

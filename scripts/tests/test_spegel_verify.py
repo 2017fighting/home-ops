@@ -31,7 +31,7 @@ from auditharness import (  # noqa: E402
     library,
     load_audit,
 )
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 
 # spegel-verify's two node-side files, and clean contents for them. `{{NODE}}` is the talosctl
 # stub's substitution: the real hosts.toml names the node's OWN address, so a fixture that
@@ -199,7 +199,7 @@ class SpegelVerifyContract(SharedContract, AuditCase):
 
         A node the machine API cannot reach has NOT been observed to be unconfigured — those
         are different answers, and folding them together is exactly the regression the
-        family's three codes were split to prevent (see audit_common.py). The run is not
+        family's three codes were split to prevent (see outcome.py). The run is not
         wasted: whatever the readable nodes said is printed before the exit code.
         """
         proc = self.run_in_process(self.member, self.member.clean, fail=("192.168.9.11",))
@@ -229,23 +229,27 @@ class SpegelAuditInProcess(unittest.TestCase):
         items = MEMBER.clean["nodes"]
         ds_data = {"items": MEMBER.clean["daemonset"]}
 
-        def fake_read(node, path):
-            return SPEGEL_NODE_FILES[path].replace("{{NODE}}", node.address), False, None
+        def fake_read(address, path):
+            return SPEGEL_NODE_FILES[path].replace("{{NODE}}", address)
 
-        assessed = sp.judge(items, ds_data, read_fn=fake_read)
+        assessed = sp.judge(items, ds_data, read=fake_read)
         self.assertIsInstance(assessed, sp.Assessment)
         self.assertEqual((assessed.findings, assessed.unreadable), ((), ()))
 
         assessed = sp.judge(
             items,
             ds_data,
-            read_fn=lambda node, path: (
-                (None, True, None) if path == sp.HOSTS_FILE else fake_read(node, path)
-            ),
+            read=lambda address, path: None if path == sp.HOSTS_FILE else fake_read(address, path),
         )
         self.assertEqual(len(assessed.findings), len(assessed.targets))
 
-        self.assertIsInstance(sp.judge([], ds_data, read_fn=fake_read), audit_common.Refusal)
+        def unreachable(address, path):
+            raise outcome.CouldNotLook(f"talosctl -n {address} read timed out after 60s")
+
+        self.assertIsInstance(sp.judge([], ds_data, read=fake_read), outcome.Refusal)
+        # A node that cannot answer is a HOLE, not a finding: the port's second answer.
+        holes = sp.judge([items[0]], ds_data, read=unreachable)
+        self.assertEqual((holes.findings, len(holes.unreadable)), ((), 2))
 
 
 if __name__ == "__main__":

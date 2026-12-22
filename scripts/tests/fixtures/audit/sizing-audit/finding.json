@@ -1,0 +1,5 @@
+{
+  "exit": 1,
+  "stderr": "sizing-audit: app/app-0/main: cpu request 100m below p99 200m \u00d7 1.15 = 230m\nsizing-audit: 1 under-requested, 0 over-requested, across 1 containers\nUNDER is what the kubelet evicts first and what the scheduler sorts last; OVER is what pushes the cluster's requests past its Survivable budget. Raise the first, trim the second \u2014 CONTEXT.md `Right-size pass` states the rule.\n",
+  "stdout": ""
+}

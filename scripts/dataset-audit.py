@@ -59,12 +59,12 @@ Usage:  mise run dataset-audit [-- --prefix nova/important/app]
         TRUENAS_API_KEY=… mise run dataset-audit     (the runbook's Verify step shows the sops read;
                                                       docs/storage-snapshots.md › Verify that a volume
                                                       is actually scheduled)
-Exit:   the family's 0/1/2 (scripts/audit_common.py). 2 covers an unset TRUENAS_API_KEY, an
+Exit:   the family's 0/1/2 (scripts/outcome.py). 2 covers an unset TRUENAS_API_KEY, an
         appliance that rejects it AS PRESENTED (a 401/403, which here is usually the value's
         quoting rather than the key — see `appliance_http_failure`), an unreachable appliance, a
         failing kubectl, an empty dataset read and a PersistentVolume set that derives no handle
         at all.
-Streams: `emit` splits them (scripts/audit_common.py): everything is diagnostic except the single OK
+Streams: `emit` splits them (scripts/outcome.py): everything is diagnostic except the single OK
         line, which is the only thing on stdout — so `mise run dataset-audit > /dev/null` still shows
         the report and a caller can read stdout as one line.
 
@@ -74,16 +74,10 @@ models `kubectl -o json`, and this member's second read is the appliance's REST 
 """
 
 import argparse
-import json
-import os
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 
-from audit_common import (
-    AuditError,
+from outcome import (
     Outcome,
     Refusal,
     emit,
@@ -91,18 +85,9 @@ from audit_common import (
     refuse_empty,
     run_cli,
 )
-from clusterread import kubectl_json
+from sources import SOURCES, Sources
 
 PROGRAM = "dataset-audit"
-
-# The appliance's own address, overridable for a NAS that moves. ADR-0073 retired the
-# in-cluster reader of the same two names (the Snapshot watch); this audit is now the only
-# reader left, and the key arrives from the environment because this runs by hand.
-TRUENAS_URL = os.environ.get("TRUENAS_URL", "https://truenas.example.com").rstrip("/")
-
-# How long a 5xx retry waits before the second and final attempt. Module-level so the suite can
-# zero it: a case about the retry should not spend five seconds asleep.
-RETRY_PAUSE_SECONDS = 5
 
 # Reported objects this repo has decided to KEEP. Same purpose and shape as pv-audit's map: the
 # audit's answer is "a human judges", so the human needs somewhere to record that judgement in
@@ -122,75 +107,6 @@ KEEP: dict[str, str] = {
 }
 
 
-def appliance_http_failure(path: str, status: int) -> str:
-    """The `AuditError` text for one HTTP status — a rejected credential is not just a number.
-
-    `HTTP 401` is what the appliance says; on this cluster the usual cause is the caller's read,
-    not the key. The documented one is `sops -d … | yq '.stringData."api-key"'`, and `yq` without
-    `-r` emits the value still quoted — so the appliance is handed `"2-fnV…"` and refuses a key
-    that is perfectly good. Measured 2026-12-14 (#718): the same key is 69 bytes / 401 unquoted-by-
-    `yq` against 67 bytes / 200 with `-r`. A message that said "rotate it" would send the reader to
-    destroy a working credential to fix an argument, which is why the read is named first and the
-    driver's own login call second. 403 joins 401 because a key whose user lost pool access is the
-    same thing to act on.
-    """
-    if status in (401, 403):
-        return (
-            f"GET {path} -> HTTP {status}: the appliance rejected TRUENAS_API_KEY as presented — "
-            "check how it was read (`yq -r`, or the value keeps its quotes; #718), then verify the "
-            "key itself with `auth.login_with_api_key`. "
-            "docs/storage-snapshots.md › Verify that a volume is actually scheduled"
-        )
-    return f"GET {path} -> HTTP {status}"
-
-
-def appliance_get(path: str, *, opener=urllib.request.urlopen) -> object:
-    """One GET against the appliance, or `AuditError`. The audit's second read verb.
-
-    Mirrors the watch's `appliance_get` (same header, same timeout) so the two agree about what
-    "the appliance answered" means. The key is the driver's own, used here the way the runbook's
-    Verify step uses it: `sops -d infrastructure/storage/truenas-csi-secret.sops.yaml | yq -r
-    '.stringData."api-key"'`. Deliberately the environment and not a sops call of its own — one
-    credential source in an audit that runs against a live appliance, and the error line teaches
-    the read rather than duplicating it.
-
-    A 5xx GETS ONE RETRY, AND ONLY ONE. It is the appliance failing to answer rather than refusing
-    the read, and under load that is what its front end says instead: measured 2026-12-14 (#724),
-    the appliance answered `504` to back-to-back calls while it was destroying a 544 GiB NFS
-    dataset, then answered the same request `200` eleven seconds later — the CSI driver's own
-    `DeleteVolume` retry in that same window succeeded on the second attempt. A 4xx is final on
-    the first answer (a rejected credential is not going to become accepted), and a second 5xx is
-    final too: the runbook's rule for a held lease applies here as well — stop, do not loop.
-    """
-    key = os.environ.get("TRUENAS_API_KEY", "")
-    if not key:
-        raise AuditError(
-            "TRUENAS_API_KEY is unset — read the driver's key out of the SOPS secret first "
-            '(docs/storage-snapshots.md › Verify: sops -d infrastructure/storage/truenas-csi-secret.sops.yaml '
-            '| yq -r \'.stringData."api-key"\') and export it'
-        )
-    request = urllib.request.Request(TRUENAS_URL + path)
-    request.add_header("Authorization", "Bearer " + key)
-    request.add_header("Accept", "application/json")
-    for attempt in (1, 2):
-        try:
-            with opener(request, timeout=60) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            error.close()  # the body is never read; release the connection on both paths
-            if error.code >= 500 and attempt == 1:
-                time.sleep(RETRY_PAUSE_SECONDS)
-                continue
-            message = appliance_http_failure(path, error.code)
-            raise AuditError(f"{message} (after {attempt} attempt(s))") from error
-        except urllib.error.URLError as error:
-            raise AuditError(f"GET {path} -> {error.reason}") from error
-        except json.JSONDecodeError as error:
-            raise AuditError(f"GET {path} -> unparseable JSON: {error}") from error
-    raise AssertionError("unreachable: the loop either returns or raises")
-
-
-# ---------------------------------------------------------------- the reads
 def class_paths(classes: list[dict]) -> list[str]:
     """`<pool>/<datasetPath>` for every StorageClass that declares one — the audited trees.
 
@@ -549,13 +465,11 @@ def render(assessment: Assessment) -> Outcome:
 
 
 # ---------------------------------------------------------------- the CLI
-def main(*, kubectl=None, appliance=None, prefixes=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    read_appliance = appliance_get if appliance is None else appliance
+def main(*, reads: Sources = SOURCES, prefixes=None) -> int:
 
     audited = tuple(prefixes or ())
     if not audited:
-        audited = tuple(class_paths(read_k8s("get", "storageclasses").get("items") or []))
+        audited = tuple(class_paths(reads.kubectl("get", "storageclasses").get("items") or []))
     if not audited:
         return emit(
             PROGRAM,
@@ -569,16 +483,16 @@ def main(*, kubectl=None, appliance=None, prefixes=None) -> int:
             ),
         )
 
-    pvs = read_k8s("get", "pv").get("items") or []
+    pvs = reads.kubectl("get", "pv").get("items") or []
     named = referenced_datasets(pvs)
-    datasets = read_datasets(read_appliance, audited)
+    datasets = read_datasets(reads.appliance, audited)
     if not datasets:
         # Nothing to judge means the read failed, not that a tier is empty: refusing here also
         # keeps the audit from asking the cluster a question it has no denominator for.
         return emit(PROGRAM, Outcome.from_refusal(refuse_empty("datasets under the audited paths")))
 
-    tasks = task_index(read_appliance("/api/v2.0/pool/snapshottask"))
-    vscontents = read_k8s("get", "volumesnapshotcontent").get("items") or []
+    tasks = task_index(reads.appliance("/api/v2.0/pool/snapshottask"))
+    vscontents = reads.kubectl("get", "volumesnapshotcontent").get("items") or []
 
     judged = judge(datasets, named, tasks, vscontents, audited)
     if isinstance(judged, Refusal):

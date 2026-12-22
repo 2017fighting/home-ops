@@ -30,8 +30,10 @@ from auditharness import (  # noqa: E402
     load_pv_audit,
     unclaim,
 )
-import audit_common  # noqa: E402
-import clusterread  # noqa: E402
+import outcome  # noqa: E402
+import pvshape  # noqa: E402
+import sources  # noqa: E402
+from harness import init_git_repo  # noqa: E402
 
 
 # pv-audit reads the repo's manifests as well as the cluster, so its clean case is the
@@ -90,43 +92,47 @@ class PvAuditContract(SharedContract, AuditCase):
         # that makes this check useful rather than noisy.
         self.assertIn("1 declared-but-unclaimed", proc.stdout)
 
-    def test_the_member_reaches_the_cluster_only_through_the_shared_read_verb(self):
+    def test_the_member_reaches_the_cluster_only_through_the_source_record(self):
         pv = load_pv_audit()
-        import clusterread
 
-        self.assertIs(pv.kubectl_json, clusterread.kubectl_json)
-        self.assertFalse(hasattr(pv, "subprocess"), "pv-audit must not reach anything but kubectl_json")
+        self.assertIs(pv.SOURCES, sources.SOURCES)
+        self.assertFalse(hasattr(pv, "subprocess"), "pv-audit must not reach anything but its Sources")
 
-    def test_an_empty_derivation_is_a_broken_script_not_a_clean_cluster(self):
+    def test_an_empty_derivation_is_a_broken_script_and_reads_nothing(self):
+        """The blank-derivation guard, with both halves real: an empty checkout and a blind port.
+
+        `root` is an EMPTY git checkout, so the derivation answers nothing for itself; every verb
+        of the recorder raises if called, so "no read happens when there is nothing to judge" is
+        proved rather than assumed. Before the Source port this case bound `declared_pv_names` and
+        `kubectl_json` on the module — a substitution that also hid whether a read had happened.
+        """
         pv = load_pv_audit()
 
         def no_read(*args):
             raise AssertionError("a blank derivation must not read the cluster")
 
-        pv.declared_pv_names = lambda root=None: set()
-        pv.kubectl_json = no_read
-        try:
+        blind = sources.Sources(
+            kubectl=no_read,
+            talosctl=lambda address, path: None,
+            metrics=lambda expr: [],
+            appliance=lambda path: None,
+        )
+        with tempfile.TemporaryDirectory() as empty:
+            init_git_repo(pathlib.Path(empty))
             with in_process() as (out, err):
-                rc = audit_common.run_cli(pv.PROGRAM, pv.main)
-        finally:
-            del pv.declared_pv_names
-            del pv.kubectl_json
+                rc = outcome.run_cli(pv.PROGRAM, lambda: pv.main(root=empty, reads=blind))
 
         self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
         self.assertIn("this script is broken, not the cluster", err.getvalue())
         self.assertTrue(err.getvalue().startswith("pv-audit: "), err.getvalue())
 
-    def test_an_unreadable_index_is_exit_2_not_a_finding(self):
+    def test_a_root_that_is_not_a_checkout_is_exit_2_not_a_finding(self):
+        """An unreadable index is a could-not-look: `root` is the parameter that asks."""
         pv = load_pv_audit()
-        orig_declared = pv.declared_pv_names
         with tempfile.TemporaryDirectory() as plain:
-            pv.declared_pv_names = lambda root=plain: orig_declared(root)
-            try:
-                with in_process() as (out, err):
-                    rc = audit_common.run_cli(pv.PROGRAM, pv.main)
-            finally:
-                pv.declared_pv_names = orig_declared
+            with in_process() as (out, err):
+                rc = outcome.run_cli(pv.PROGRAM, lambda: pv.main(root=plain))
 
         self.assertEqual(rc, 2)
         self.assertEqual(out.getvalue(), "", "could-not-look must never print OK")
@@ -142,9 +148,9 @@ class PvAuditDerivation(CheckoutCase):
         self.pv = load_pv_audit()
 
     def test_pv_backing_resolves_csi_nfs_static_nfs_and_handle_fallbacks(self):
-        self.assertEqual(clusterread.pv_backing(None), "-")
+        self.assertEqual(pvshape.pv_backing(None), "-")
         self.assertEqual(
-            clusterread.pv_backing(
+            pvshape.pv_backing(
                 {
                     "spec": {
                         "csi": {
@@ -157,14 +163,14 @@ class PvAuditDerivation(CheckoutCase):
             "nas.local:/mnt/nova/pvc-1",
         )
         self.assertEqual(
-            clusterread.pv_backing({"spec": {"nfs": {"server": "nas.local", "path": "/exports/app"}}}),
+            pvshape.pv_backing({"spec": {"nfs": {"server": "nas.local", "path": "/exports/app"}}}),
             "nas.local:/exports/app",
         )
         self.assertEqual(
-            clusterread.pv_backing({"spec": {"csi": {"volumeHandle": "nova/k8s/pvc-2"}}}),
+            pvshape.pv_backing({"spec": {"csi": {"volumeHandle": "nova/k8s/pvc-2"}}}),
             "nova/k8s/pvc-2",
         )
-        self.assertEqual(clusterread.pv_backing({"spec": {}}), "-")
+        self.assertEqual(pvshape.pv_backing({"spec": {}}), "-")
 
     def test_resourceset_templates_expand_per_row_and_ignore_non_pv_resources(self):
         self.write(
@@ -265,7 +271,7 @@ class PvAuditDerivation(CheckoutCase):
                 "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: leaked-pv\n",
                 encoding="utf-8",
             )
-            with self.assertRaises(audit_common.AuditError):
+            with self.assertRaises(outcome.CouldNotLook):
                 self.pv.declared_pv_names(plain)
 
     def test_an_unparseable_manifest_is_skipped_and_never_fatal(self):
@@ -301,7 +307,7 @@ class PvAuditInProcess(unittest.TestCase):
         assessed = pv.judge([unclaim(pv_items[1])], live_ns, declared)
         self.assertEqual([r["name"] for r in assessed.orphans], [pv_items[1]["metadata"]["name"]])
 
-        self.assertIsInstance(pv.judge([], live_ns, declared), audit_common.Refusal)
+        self.assertIsInstance(pv.judge([], live_ns, declared), outcome.Refusal)
 
 
 if __name__ == "__main__":

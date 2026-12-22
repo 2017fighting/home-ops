@@ -47,8 +47,9 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from auditharness import load_audit  # noqa: E402
-import audit_common  # noqa: E402
+from auditharness import AuditCase, Member, SharedContract, load_audit, sources_for  # noqa: E402
+import outcome  # noqa: E402
+import sources  # noqa: E402
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 dataset = load_audit("dataset_audit", os.path.join(SCRIPTS, "dataset-audit.py"))
@@ -148,8 +149,8 @@ def estate(**overrides) -> dict:
     deletion this issue exists for.
     """
     world = {
-        "classes": [storage_class("nova", "home-ops/nfs/snap30d"), storage_class("nova", "k8s")],
-        "pvs": [volume(f"{TIERS[0]}/pvc-aaaa"), volume(f"{TIERS[1]}/pvc-cccc"), volume("nova/media")],
+        "storageclasses": [storage_class("nova", "home-ops/nfs/snap30d"), storage_class("nova", "k8s")],
+        "pv": [volume(f"{TIERS[0]}/pvc-aaaa"), volume(f"{TIERS[1]}/pvc-cccc"), volume("nova/media")],
         "datasets": {
             TIERS[0]: [
                 dataset_object(f"{TIERS[0]}/pvc-aaaa"),
@@ -167,57 +168,52 @@ def estate(**overrides) -> dict:
             ]
         },
         "tasks": [task(41, f"{TIERS[0]}/pvc-orphan-with-task"), task(11, f"{TIERS[0]}/pvc-aaaa")],
-        "contents": [],
+        "volumesnapshotcontent": [],
     }
     world.update(overrides)
     return world
 
 
-class Ports:
-    """The two injected read verbs, answering from one `estate()`."""
+class Appliance:
+    """The appliance's REST API, answering from one `estate()`.
 
-    def __init__(self, world: dict, *, fail: tuple[str, ...] = (), fail_kubectl: tuple[str, ...] = ()):
+    Only the appliance: `kubectl` is the shared recorder's (`auditharness.sources_for`), because
+    the port is one record and a member's suite only supplies the world. The paths are the real
+    ones — `extra.children=true&extra.snapshots=true` answers the tier root, its volume children
+    and each child's own `snapshots[]` inline, which is the read #724 replaced a per-orphan call
+    with, so a stub that offered the snapshot endpoint separately would let the audit drift back.
+    """
+
+    def __init__(self, world: dict, *, fail: tuple[str, ...] = ()):
         self.world = world
         self.fail = fail
-        self.fail_kubectl = fail_kubectl
 
-    def kubectl(self, *args: str) -> dict:
-        resource = next((a for a in args if a in ("storageclasses", "pv", "volumesnapshotcontent")), None)
-        if resource is None:
-            raise audit_common.AuditError(f"kubectl {' '.join(args)} failed: unsupported invocation")
-        if resource in self.fail_kubectl:
-            raise audit_common.AuditError(f"kubectl get {resource} failed: simulated failure")
-        key = {"storageclasses": "classes", "pv": "pvs", "volumesnapshotcontent": "contents"}[resource]
-        return {"apiVersion": "v1", "kind": "List", "items": self.world[key]}
-
-    def appliance(self, path: str) -> object:
+    def read(self, path: str) -> object:
         if any(marker in path for marker in self.fail):
-            raise audit_common.AuditError(f"GET {path} -> simulated failure")
+            raise outcome.CouldNotLook(f"GET {path} -> simulated failure")
         if path.startswith("/api/v2.0/pool/dataset?"):
             wanted = path.partition("id=")[2].partition("&")[0].replace("%2F", "/")
             root = self.world["datasets"].get(wanted)
             if root is None:
                 return []
-            # The inline listing is part of the child object, exactly as the payload answers it:
-            # there is no second call to the snapshot endpoint to stub (that is the change #724
-            # made, and a port that still offered one would let the audit drift back to it).
             children = [
                 {**child, "snapshots": self.world["snapshots"].get(child["name"], [])} for child in root
             ]
             return [dataset_object(wanted, children=children)]
         if path == "/api/v2.0/pool/snapshottask":
             return self.world["tasks"]
-        raise audit_common.AuditError(f"GET {path} -> 404")
+        raise outcome.CouldNotLook(f"GET {path} -> 404")
 
 
-def run(world: dict, **kwargs) -> tuple[int, str, str]:
+def run(world: dict, *, fail: tuple[str, ...] = (), fail_kubectl: tuple[str, ...] = ()) -> tuple[int, str, str]:
     """One audit run over an injected `estate()`, with stdout/stderr captured."""
-    ports = Ports(world, **kwargs)
+    reads = sources_for(
+        world,
+        failed=set(fail_kubectl),
+        appliance=Appliance(world, fail=fail).read,
+    )
     with in_process() as (out, err):
-        rc = audit_common.run_cli(
-            dataset.PROGRAM,
-            lambda: dataset.main(kubectl=ports.kubectl, appliance=ports.appliance, prefixes=list(TIERS)),
-        )
+        rc = outcome.run_cli(dataset.PROGRAM, lambda: dataset.main(reads=reads))
     return rc, out.getvalue(), err.getvalue()
 
 
@@ -229,31 +225,49 @@ def in_process():
 
 
 # ---------------------------------------------------------------- the contract
-class Contract(unittest.TestCase):
-    def test_a_clean_estate_is_one_ok_line_on_stdout(self):
-        world = estate(
-            datasets={
-                TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")],
-                TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-cccc")],
-            },
-            pvs=[volume(f"{TIERS[0]}/pvc-aaaa"), volume(f"{TIERS[1]}/pvc-cccc")],
-        )
+def world(**overrides) -> dict:
+    """An `estate()` plus the appliance verb that answers from it — ONE world for both reads.
 
-        rc, out, _ = run(world)
+    The harness's case world is the fixture vocabulary a member asks: `resource -> objects` for
+    its kubectl read, and here one extra key holding the appliance, because this member's second
+    read is a REST API rather than a resource. A member's suite supplies it because it is that
+    member's fixture protocol — the harness only has to hand it back.
+    """
+    estate_world = estate(**overrides)
+    return {**estate_world, "appliance": Appliance(estate_world).read}
 
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(out.splitlines()), 1, out)
-        self.assertTrue(out.startswith("dataset-audit: OK"), out)
-        self.assertIn("2 datasets", out)
-        self.assertIn("2 named by a PersistentVolume", out)
 
-    def test_a_finding_exits_one_names_the_dataset_and_keeps_stdout_clean(self):
-        rc, out, err = run(estate())
+MEMBER = Member(
+    program="dataset-audit",
+    script=os.path.join(SCRIPTS, "dataset-audit.py"),
+    primary="pv",
+    clean=world(
+        datasets={
+            TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")],
+            TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-cccc")],
+        },
+        pv=[volume(f"{TIERS[0]}/pvc-aaaa"), volume(f"{TIERS[1]}/pvc-cccc")],
+    ),
+    finding=world(),
+    finding_name="pvc-orphan-with-task",
+    empty_read=world(storageclasses=[], pv=[], volumesnapshotcontent=[], datasets={}),
+    empty_exit=2,
+    empty_expects="no path to audit",
+    # The real CLI's first read is an HTTP appliance. A PATH stub cannot stand in for that (it
+    # would be a server, not a binary), so the subprocess smoke case is skipped and the contract
+    # is still asserted at the in-process seam, which is where every other case is asserted too.
+    smoke=False,
+)
 
-        self.assertEqual(rc, 1, err)
-        self.assertEqual(out, "", "a finding must not leak onto stdout")
-        self.assertIn("pvc-orphan-with-task", err)
-        self.assertIn("pvc-orphan-bare", err)
+
+class Contract(SharedContract, AuditCase):
+    """The family contract (inherited) plus the two could-not-look answers only this member has.
+
+    Its clean / finding / never-clean-on-an-empty-read cases are `SharedContract`'s now; what is
+    left here is the SECOND source: the cluster can answer while the appliance does not.
+    """
+
+    member = MEMBER
 
     def test_an_unreadable_appliance_is_exit_2_not_a_finding(self):
         rc, out, err = run(estate(), fail=("snapshottask",))
@@ -262,18 +276,11 @@ class Contract(unittest.TestCase):
         self.assertEqual(out, "", "could-not-look must never print OK")
         self.assertTrue(err.startswith("dataset-audit: "), err)
 
-    def test_an_unreadable_kubectl_is_exit_2_not_a_finding(self):
+    def test_an_unreadable_cluster_is_exit_2_not_a_finding(self):
         rc, out, err = run(estate(), fail_kubectl=("pv",))
 
         self.assertEqual(rc, 2, err)
-        self.assertEqual(out, "")
-
-    def test_an_empty_dataset_read_is_never_clean(self):
-        rc, out, err = run(estate(datasets={}))
-
-        self.assertEqual(rc, 2, err)
-        self.assertEqual(out, "", "an empty read must never be reported as clean")
-        self.assertIn("no datasets under the audited paths", err)
+        self.assertEqual(out, "", "could-not-look must never print OK")
 
 
 # ---------------------------------------------------------------- the acceptance criteria
@@ -419,7 +426,7 @@ class RetentionDebt(unittest.TestCase):
 
         rc, out, _ = run(
             estate(
-                pvs=[released, volume("nova/media")],
+                pv=[released, volume("nova/media")],
                 datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
             )
         )
@@ -435,7 +442,7 @@ class RetentionDebt(unittest.TestCase):
         orphan — the noise that trains a reader to ignore the audit.
         """
         world = estate(
-            pvs=[
+            pv=[
                 {"metadata": {"name": "media-hardlink-substrate-plex"}, "spec": {"nfs": {"path": "/mnt/nova/data/media"}}}
             ],
             datasets={TIERS[0]: [dataset_object("nova/data/media")], TIERS[1]: []},
@@ -455,7 +462,7 @@ class RetentionDebt(unittest.TestCase):
         rc, out, _ = run(
             estate(
                 datasets={TIERS[0]: [], TIERS[1]: [dataset_object(f"{TIERS[1]}/pvc-cccc")]},
-                pvs=[volume(f"{TIERS[1]}/pvc-cccc")],
+                pv=[volume(f"{TIERS[1]}/pvc-cccc")],
             )
         )
 
@@ -466,7 +473,7 @@ class RetentionDebt(unittest.TestCase):
 class DanglingContents(unittest.TestCase):
     def test_a_content_naming_a_missing_dataset_is_a_finding(self):
         world = estate(
-            contents=[content("restore-vaultwarden", f"{TIERS[1]}/pvc-gone@auto-2026-12-05_03-20")]
+            volumesnapshotcontent=[content("restore-vaultwarden", f"{TIERS[1]}/pvc-gone@auto-2026-12-05_03-20")]
         )
 
         rc, out, err = run(world)
@@ -478,9 +485,9 @@ class DanglingContents(unittest.TestCase):
 
     def test_a_content_naming_a_live_dataset_is_silent(self):
         world = estate(
-            contents=[content("restore-vaultwarden", f"{TIERS[0]}/pvc-aaaa@auto-2026-12-05_03-20")],
+            volumesnapshotcontent=[content("restore-vaultwarden", f"{TIERS[0]}/pvc-aaaa@auto-2026-12-05_03-20")],
             datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
-            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+            pv=[volume(f"{TIERS[0]}/pvc-aaaa")],
         )
 
         rc, out, _ = run(world)
@@ -498,13 +505,13 @@ class DanglingContents(unittest.TestCase):
         in order to notice the excluded population at all.
         """
         world = estate(
-            contents=[
+            volumesnapshotcontent=[
                 content("backup-flat-1", "nova/pvc-03fd36c6@auto-x"),
                 content("backup-flat-2", "nova/pvc-75f6cf32@auto-y"),
                 content("no-handle", ""),
             ],
             datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
-            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+            pv=[volume(f"{TIERS[0]}/pvc-aaaa")],
         )
 
         rc, out, err = run(world)
@@ -520,9 +527,9 @@ class Keep(unittest.TestCase):
 
     def test_a_kept_content_is_accepted_with_its_reason(self):
         world = estate(
-            contents=[content("restore-adr0013", f"{TIERS[1]}/pvc-gone@auto-2026-12-05_03-20")],
+            volumesnapshotcontent=[content("restore-adr0013", f"{TIERS[1]}/pvc-gone@auto-2026-12-05_03-20")],
             datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
-            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+            pv=[volume(f"{TIERS[0]}/pvc-aaaa")],
         )
         kept = {"restore-adr0013": "ADR-0013 evidence of the July deletion"}
         original = dict(dataset.KEEP)
@@ -659,19 +666,19 @@ def _dead_keep_entries(recorded: tuple[str, ...] | None = None) -> list[str]:
 
     world = estate(
         datasets=datasets,
-        contents=[
+        volumesnapshotcontent=[
             content(name, f"{TIERS[1]}/pvc-gone@auto-x")
             for name in (RECORDED_CONTENTS if recorded is None else recorded)
         ],
     )
-    ports = Ports(world)
-    named = dataset.referenced_datasets(world["pvs"])
+    ports = Appliance(world)
+    named = dataset.referenced_datasets(world["pv"])
     prefixes = TIERS + tuple(sorted(prefix for prefix in by_prefix if prefix not in TIERS))
     judged = dataset.judge(
-        dataset.read_datasets(ports.appliance, prefixes),
+        dataset.read_datasets(ports.read, prefixes),
         named,
         dataset.task_index(world["tasks"]),
-        ports.kubectl("get", "volumesnapshotcontent")["items"],
+        sources_for(world, failed=set()).kubectl("get", "volumesnapshotcontent")["items"],
         prefixes,
     )
 
@@ -716,15 +723,15 @@ class Derivation(unittest.TestCase):
             [{"name": "nova/k8s/pvc-x", "used": 1, "newest": None}], set(), {}, [], ("nova/k8s",)
         )
 
-        self.assertIsInstance(judged, audit_common.Refusal)
+        self.assertIsInstance(judged, outcome.Refusal)
         self.assertIn("this script is broken", judged.reason)
 
     def test_an_unset_key_is_a_could_not_look_that_teaches_the_read(self):
         """No sops call of the audit's own: the error names the runbook's command."""
         original = os.environ.pop("TRUENAS_API_KEY", None)
         try:
-            with self.assertRaises(audit_common.AuditError) as caught:
-                dataset.appliance_get("/api/v2.0/pool/snapshottask")
+            with self.assertRaises(outcome.CouldNotLook) as caught:
+                sources.appliance_get("/api/v2.0/pool/snapshottask")
         finally:
             if original is not None:
                 os.environ["TRUENAS_API_KEY"] = original
@@ -763,11 +770,11 @@ class AnApplianceThatFailsToAnswer(unittest.TestCase):
     def setUp(self):
         self.key = os.environ.get("TRUENAS_API_KEY")
         os.environ["TRUENAS_API_KEY"] = "test-key"
-        self.pause = dataset.RETRY_PAUSE_SECONDS
-        dataset.RETRY_PAUSE_SECONDS = 0
+        self.pause = sources.RETRY_PAUSE_SECONDS
+        sources.RETRY_PAUSE_SECONDS = 0
 
     def tearDown(self):
-        dataset.RETRY_PAUSE_SECONDS = self.pause
+        sources.RETRY_PAUSE_SECONDS = self.pause
         if self.key is None:
             os.environ.pop("TRUENAS_API_KEY", None)
         else:
@@ -789,7 +796,7 @@ class AnApplianceThatFailsToAnswer(unittest.TestCase):
     def test_a_504_is_retried_once_and_the_run_survives(self):
         calls: list[str] = []
 
-        answer = dataset.appliance_get(
+        answer = sources.appliance_get(
             "/api/v2.0/pool/dataset?id=nova%2Fk8s", opener=self.opener([504, None], calls)
         )
 
@@ -799,8 +806,8 @@ class AnApplianceThatFailsToAnswer(unittest.TestCase):
     def test_a_second_504_is_final_rather_than_a_loop(self):
         calls: list[str] = []
 
-        with self.assertRaises(audit_common.AuditError) as caught:
-            dataset.appliance_get("/api/v2.0/pool/dataset?id=x", opener=self.opener([504, 504, None], calls))
+        with self.assertRaises(outcome.CouldNotLook) as caught:
+            sources.appliance_get("/api/v2.0/pool/dataset?id=x", opener=self.opener([504, 504, None], calls))
 
         self.assertEqual(len(calls), 2, "a third attempt is the loop the runbook forbids")
         self.assertIn("HTTP 504", str(caught.exception))
@@ -809,8 +816,8 @@ class AnApplianceThatFailsToAnswer(unittest.TestCase):
     def test_a_4xx_is_final_on_the_first_answer(self):
         calls: list[str] = []
 
-        with self.assertRaises(audit_common.AuditError) as caught:
-            dataset.appliance_get("/api/v2.0/pool/dataset?id=x", opener=self.opener([401, None], calls))
+        with self.assertRaises(outcome.CouldNotLook) as caught:
+            sources.appliance_get("/api/v2.0/pool/dataset?id=x", opener=self.opener([401, None], calls))
 
         self.assertEqual(len(calls), 1, "a rejected credential does not become accepted")
         self.assertIn("HTTP 401", str(caught.exception))
@@ -830,9 +837,9 @@ class ReadBudget(unittest.TestCase):
 
     def test_every_tree_is_one_call_and_the_snapshot_endpoint_is_never_used(self):
         world = estate()
-        ports = Ports(world)
+        ports = Appliance(world)
         asked: list[str] = []
-        original = ports.appliance
+        original = ports.read
 
         def recording(path: str):
             asked.append(path)
@@ -851,9 +858,9 @@ class ReadBudget(unittest.TestCase):
     def test_the_tree_read_asks_for_the_snapshots_inline(self):
         """The flag is the whole change: without it the listing is a second, expensive call."""
         world = estate()
-        ports = Ports(world)
+        ports = Appliance(world)
         asked: list[str] = []
-        original = ports.appliance
+        original = ports.read
 
         def recording(path: str):
             asked.append(path)
@@ -876,10 +883,10 @@ class ReadBudget(unittest.TestCase):
         world = estate(
             datasets={TIERS[0]: [dataset_object(live)], TIERS[1]: []},
             snapshots={live: [snapshot(live, "auto-2026-12-05_03-20", 7)]},
-            pvs=[volume(live)],
+            pv=[volume(live)],
         )
 
-        read = dataset.read_datasets(Ports(world).appliance, (TIERS[0],))
+        read = dataset.read_datasets(Appliance(world).read, (TIERS[0],))
 
         self.assertEqual(read, [{"name": live, "used": 1024, "newest": "auto-2026-12-05_03-20"}])
 
@@ -888,9 +895,9 @@ class Report(unittest.TestCase):
     def test_the_ok_line_states_what_was_judged_and_what_was_not(self):
         """A partial judgement must never read as a full pass (the `server-dry-run` rule)."""
         world = estate(
-            contents=[content("flat", "nova/pvc-flat@auto-x")],
+            volumesnapshotcontent=[content("flat", "nova/pvc-flat@auto-x")],
             datasets={TIERS[0]: [dataset_object(f"{TIERS[0]}/pvc-aaaa")], TIERS[1]: []},
-            pvs=[volume(f"{TIERS[0]}/pvc-aaaa")],
+            pv=[volume(f"{TIERS[0]}/pvc-aaaa")],
         )
 
         rc, out, _ = run(world)
@@ -900,7 +907,7 @@ class Report(unittest.TestCase):
         self.assertIn("1 outside these paths", out)
 
     def test_the_summary_counts_both_buckets(self):
-        world = estate(contents=[content("gone", f"{TIERS[1]}/pvc-gone@auto-x")])
+        world = estate(volumesnapshotcontent=[content("gone", f"{TIERS[1]}/pvc-gone@auto-x")])
 
         _, _, err = run(world)
 
@@ -930,7 +937,7 @@ class AnApplianceThatRejectsTheKey(unittest.TestCase):
     """
 
     def test_a_401_names_the_credential_and_the_fix_for_the_read(self):
-        message = dataset.appliance_http_failure("/api/v2.0/pool/dataset?id=nova%2Fk8s", 401)
+        message = sources.appliance_http_failure("/api/v2.0/pool/dataset?id=nova%2Fk8s", 401)
 
         self.assertIn("rejected", message)
         self.assertIn("TRUENAS_API_KEY", message)
@@ -943,13 +950,13 @@ class AnApplianceThatRejectsTheKey(unittest.TestCase):
 
     def test_any_other_status_keeps_the_plain_form(self):
         self.assertEqual(
-            dataset.appliance_http_failure("/api/v2.0/pool/snapshottask", 500),
+            sources.appliance_http_failure("/api/v2.0/pool/snapshottask", 500),
             "GET /api/v2.0/pool/snapshottask -> HTTP 500",
         )
 
     def test_a_403_is_the_same_news_as_a_401(self):
         """A key whose user lost pool access is the same thing to act on."""
-        message = dataset.appliance_http_failure("/api/v2.0/pool/snapshottask", 403)
+        message = sources.appliance_http_failure("/api/v2.0/pool/snapshottask", 403)
 
         self.assertIn("TRUENAS_API_KEY", message)
 

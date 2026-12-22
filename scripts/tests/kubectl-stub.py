@@ -18,14 +18,18 @@ dependency or asks for a new rendering should fail loudly here so the fixture or
 gets added on purpose — a silent empty list would let a typo, or an unintended call, pass as
 "nothing found", which is the failure shape every header in this family is written against.
 
-It serves the two shapes the family actually asks for, and refuses the rest by name:
+It serves the three shapes the family actually asks for, and refuses the rest by name:
 
   get <resource>… -o json   the JSON list, verbatim from <resource>.json. A comma list
                             (`all,cm,secret,…`) is the union of those resources, as kubectl
                             treats it, and `-n <ns>` keeps only that namespace's objects
   api-resources … -o json   the APIResourceList from api-resources.json, verbatim
+  get --raw <path>          one apiserver-proxy read — how a member reaches a STORE rather than a
+                            resource (the metrics store, through `lookups.prom`). The answer comes
+                            from raw.json, keyed by the request's decoded `query` parameter,
+                            because a store's path is long and its identity is the query
 
-JSON, and only JSON, because that is what audit_common.kubectl_json asks for — the family's
+JSON, and only JSON, because that is what outcome.kubectl_json asks for — the family's
 single read verb. Until #334 this stub also rendered a jsonpath name list, a `--no-headers`
 table and a `cluster-info` preflight, which existed for one reason: ns-audit was bash and read
 the cluster its own way. It is a Python member now, so those three shapes have no caller, and a
@@ -45,6 +49,7 @@ Prints:  the requested document on stdout, so the caller parses it exactly as it
 import json
 import os
 import sys
+import urllib.parse
 
 VALUE_FLAGS = ("-n", "--namespace", "-o", "--output")
 
@@ -118,6 +123,25 @@ def parse(argv: list) -> tuple:
     return command, resource, mode, namespace
 
 
+def raw_answer(path: str) -> str:
+    """`kubectl get --raw <apiserver proxy path>`: the store's own answer, keyed by its query.
+
+    Through the proxy is how every store read in this repo works (CONTEXT.md "Read-Only Lookup"),
+    so a member whose read is the metrics store asks kubectl and not HTTP. `raw.json` maps the
+    decoded `query` parameter to the document the store would answer — the same world the
+    in-process recorder is given, so the two levels agree by construction.
+    """
+    if should_fail("raw"):
+        fail("simulated failure for raw")
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("query", [None])[0]
+    if query is None:
+        fail(f"no query parameter in raw path: {path}")
+    answers = document("raw")
+    if query not in answers:
+        fail(f"no fixture for the query {query.split()[0]} …")
+    return json.dumps(answers[query], indent=1) + "\n"
+
+
 def render(resource: str, mode: str, namespace: str) -> str:
     """The objects for `resource`, rendered the way the caller asked for."""
     objects = [o for part in resource.split(",") for o in load(part)]
@@ -136,6 +160,13 @@ def render(resource: str, mode: str, namespace: str) -> str:
 
 
 def main(argv: list) -> int:
+    if "--raw" in argv:
+        index = argv.index("--raw")
+        if index + 1 >= len(argv):
+            fail("--raw without a path")
+        sys.stdout.write(raw_answer(argv[index + 1]))
+        return 0
+
     command, resource, mode, namespace = parse(argv)
 
     if command == "api-resources":

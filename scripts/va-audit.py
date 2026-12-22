@@ -42,10 +42,10 @@ attachment is a dangling reference, which is a loud, self-consistent finding rat
 than a false "clean".
 
 Usage:  mise run va-audit
-Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: an empty volume
+Exit:   the family's 0/1/2 (scripts/outcome.py), with this member's caveat: an empty volume
         read is exit 1, not 2 — with attachments present and no volumes, every attachment is a
         dangling reference, which is a loud, self-consistent finding rather than a false clean.
-Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
+Streams: `emit` splits them (scripts/outcome.py): everything diagnostic on stderr except the
         single OK line, which is the only thing on stdout — so `mise run va-audit > /dev/null`
         still shows the report.
 
@@ -57,8 +57,8 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from audit_common import AuditError, Outcome, emit, run_cli
-from clusterread import kubectl_json
+from outcome import CouldNotLook, Outcome, emit, run_cli
+from sources import SOURCES, Sources
 
 PROGRAM = "va-audit"
 
@@ -68,7 +68,7 @@ STUCK_AFTER = timedelta(minutes=15)
 
 
 def age_of(timestamp: str, name: str, *, now: datetime | None = None) -> timedelta:
-    """How long ago an RFC3339 timestamp was, or raise `AuditError` if it cannot be read.
+    """How long ago an RFC3339 timestamp was, or raise `CouldNotLook` if it cannot be read.
 
     A timestamp the API server wrote is always RFC3339. If it is not, the response is
     suspect — the same reasoning that makes an empty read exit 2 in pv-audit — so this
@@ -77,7 +77,7 @@ def age_of(timestamp: str, name: str, *, now: datetime | None = None) -> timedel
     try:
         when = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
     except (AttributeError, TypeError, ValueError) as err:
-        raise AuditError(f"VolumeAttachment {name}: unreadable deletionTimestamp {timestamp!r}") from err
+        raise CouldNotLook(f"VolumeAttachment {name}: unreadable deletionTimestamp {timestamp!r}") from err
     return (now or datetime.now(timezone.utc)) - when
 
 
@@ -171,10 +171,9 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main(*, kubectl=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    pv_items = read_k8s("get", "pv").get("items") or []
-    attachments = read_k8s("get", "volumeattachment").get("items") or []
+def main(*, reads: Sources = SOURCES) -> int:
+    pv_items = reads.kubectl("get", "pv").get("items") or []
+    attachments = reads.kubectl("get", "volumeattachment").get("items") or []
     return emit(PROGRAM, render(judge(pv_items, attachments)))
 
 
