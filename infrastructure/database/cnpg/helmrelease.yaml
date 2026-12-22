@@ -26,7 +26,7 @@ spec:
         # Operand default for NEW clusters (both Clusters pin their own imageName;
         # ADR-0006 — official 18-standard-bookworm, digest-pinned, same string
         # as the cluster's imageName so Renovate bumps both in one PR)
-        DEFAULT_IMAGE_NAME: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:3ae1bbf4c8773c831772b1bb0417d85b2fdb47d8cd7776fbc14db664b14341f7"
+        DEFAULT_IMAGE_NAME: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:eae88abddd945909bae3b056b1084cac76c6ac80595dd9a0eccc0f5942694e0c"
     image:
       repository: ghcr.io/cloudnative-pg/cloudnative-pg
       tag: "1.31.0"
