@@ -329,6 +329,26 @@ class RootDiscoveryTest(unittest.TestCase):
             ],
         )
 
+    def test_an_app_with_a_kustomization_is_only_a_kustomization_root(self) -> None:
+        """A kustomization.yaml in an app dir makes it one root, not a root plus a plain root.
+
+        `renderable_roots` is what `--render-all` iterates, so a duplicate entry renders the
+        same directory twice and writes two manifest records for it.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._init_git(
+                root,
+                {
+                    "apps/foo/kustomization.yaml": KUSTOMIZATION.format(listed="x.yaml"),
+                    "apps/foo/x.yaml": CONFIGMAP.format(name="foo"),
+                },
+            )
+            inv = buildroots.discover_tracked(root)
+        self.assertEqual(inv.kustomization_roots, ("apps/foo",))
+        self.assertEqual(inv.renderable_plain_roots, ())
+        self.assertEqual(inv.renderable_roots, ("apps/foo",))
+
     def test_list_ignores_untracked_dirs_while_single_render_reads_disk(self) -> None:
         """Gated `--list` matches CI's git index; local single-root render works before `git add`."""
         with tempfile.TemporaryDirectory() as tmp:

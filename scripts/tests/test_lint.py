@@ -2390,6 +2390,15 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("root")
 
+    def test_a_depth_two_nested_dir_without_kustomization_in_an_app_dir_is_flagged(self):
+        """The plain root's immediate subdirectory is reported even when it holds no direct files."""
+        self.write(
+            "apps/spine/a/b/x.yaml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: spine\n",
+        )
+        self.assert_only("root")
+        self.assertIn("apps/spine/a/: subdirectory in an app dir", self.messages()[0])
+
     def test_a_nested_dir_without_kustomization_in_clusters_home_is_flagged(self):
         self.write(
             "clusters/home/flux-system/kustomization.yaml",

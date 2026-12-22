@@ -197,6 +197,10 @@ def classify_roots(
     has_clusters_home = False
     direct_files: dict[str, set[str]] = {}
     direct_yaml_files: dict[str, set[str]] = {}
+    # Every directory the index has beneath a manifest root, including an ancestor that holds no
+    # direct files of its own: a depth-2 nested directory is still a subdirectory of the plain
+    # root above it, and Flux applies its manifests while the flat render ignores them.
+    all_dirs: set[str] = set()
     matched_resourcesets: list[str] = []
 
     for rel in sorted(tracked):
@@ -206,6 +210,7 @@ def classify_roots(
         if len(parts) < 2 or parts[0] not in reporead.MANIFEST_ROOTS:
             continue
         parent = "/".join(parts[:-1])
+        all_dirs.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
         direct_files.setdefault(parent, set()).add(parts[-1])
         if parts[-1].endswith(".yaml"):
             direct_yaml_files.setdefault(parent, set()).add(parts[-1])
@@ -234,7 +239,6 @@ def classify_roots(
     # while direct *.yml files and immediate subdirectories without their own kustomization.yaml
     # are what Flux applies that the flat *.yaml listing misses. Check 10b consumes this record,
     # so the consequence (.yml and nested dirs are lint errors) is stated here and nowhere else.
-    all_dirs = set(direct_files)
     plain_listings = tuple(
         PlainRootListing(
             path=rel_dir,
@@ -254,7 +258,13 @@ def classify_roots(
         )
         for rel_dir, is_app in plain_entries
     )
-    renderable_plain = tuple(listing.path for listing in plain_listings if listing.files)
+    # An app dir that carries a kustomization.yaml is a kustomization root, not also a plain
+    # root: rendering it twice would write two manifest records for one root.
+    renderable_plain = tuple(
+        listing.path
+        for listing in plain_listings
+        if listing.files and "kustomization.yaml" not in direct_files.get(listing.path, ())
+    )
     # EVERY directory carrying a kustomization.yaml, whatever its kind: a Component is not a build
     # root of its own, but its tree is still not the enclosing root's to judge, exactly as a nested
     # root's is not — so both are what a root's own boundary excludes.
