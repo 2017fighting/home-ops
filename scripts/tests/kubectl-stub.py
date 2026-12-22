@@ -29,7 +29,7 @@ It serves the three shapes the family actually asks for, and refuses the rest by
                             from raw.json, keyed by the request's decoded `query` parameter,
                             because a store's path is long and its identity is the query
 
-JSON, and only JSON, because that is what outcome.kubectl_json asks for — the family's
+JSON, and only JSON, because that is what sources.kubectl_json asks for — the family's
 single read verb. Until #334 this stub also rendered a jsonpath name list, a `--no-headers`
 table and a `cluster-info` preflight, which existed for one reason: ns-audit was bash and read
 the cluster its own way. It is a Python member now, so those three shapes have no caller, and a

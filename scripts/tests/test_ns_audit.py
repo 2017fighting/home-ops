@@ -47,7 +47,7 @@ UNDECLARED = "zz-audit-test-declared-nowhere"
 
 # ns-audit (#74, #334). The original of the family, and the last to become a Python
 # member: it was bash, reinstating the contract by hand, until #334 gave it the same
-# single read verb as the rest (outcome.kubectl_json) and made its derivation
+# single read verb as the rest (sources.kubectl_json) and made its derivation
 # importable. `primary` is therefore the namespaces read itself — there is no
 # `cluster-info` preflight any more, because the read IS the reachability test and its
 # failure already says "could not look".

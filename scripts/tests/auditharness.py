@@ -12,7 +12,7 @@ WHAT IS SHARED, and why each thing is here rather than copied:
     the contract, which should be a deliberate act rather than a local edit.
   * the doubles (`STUB`, `TALOS_STUB`) and `AuditCase.run_audit`. Members reach the cluster only
     through `kubectl`, in the one shape `kubectl-stub.py` serves — a JSON document, because that is
-    what `outcome.kubectl_json` asks for and it is the family's single read verb. So the seam
+    what `sources.kubectl_json` asks for and it is the family's single read verb. So the seam
     these cases cross is the whole public interface — exit code, the one OK line on stdout, what a
     finding says on stderr — and nothing inside a member is touched.
   * the fixture vocabulary (`library`, `fixtures_for`, `drop`, `unclaim`, `in_namespace`, and
@@ -182,9 +182,6 @@ class Member:
                     `query -> rows` rather than `resource -> objects`. The same world feeds the
                     in-process recorder and the real CLI (through the store's own envelope), so
                     the two levels cannot disagree about what they are looking at
-      appliance     (api path -> payload) for the member whose second read is the appliance's REST
-                    API. Supplied by its suite, because the world it answers from is that member's
-                    fixture protocol, not the family's
       smoke          whether the real CLI can be run at all over the stubs. False for the one
                     member whose production read is an HTTP appliance: stubbing that is a server,
                     not a binary, and its in-process cases still cover the contract

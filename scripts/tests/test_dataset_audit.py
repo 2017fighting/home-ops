@@ -1,14 +1,11 @@
 """dataset-audit: TrueNAS datasets no PersistentVolume names, and VolumeSnapshotContents naming none (#487).
 
-WHY THIS MEMBER IS NOT AN `auditharness.Member` ROW. The shared harness's fixture protocol models
-`kubectl -o json` payloads written into one directory that a stub serves by resource name, and its
-`SharedContract` asserts the family's three answers over those. This member has a SECOND read — the
-appliance's REST API — which the audit reaches through an injected `appliance` port exactly as the
-kubectl read has always been injected, and a stub directory has no way to express "a dataset
-directory with a snapshot listing per child". So the row is skipped and the same contract is
-asserted here by hand: 0 on a clean estate, 1 with the object named on stderr and stdout clean, 2 on
-an unreadable read, and an empty read is never OK. Sharing the harness would mean extending its
-protocol, which is its own change.
+THIS MEMBER IS AN `auditharness.Member` ROW (ADR-0096 D6). Its case world carries the fixture
+vocabulary it asks for: `resource -> objects` for the kubectl read plus one `appliance` key holding
+the REST API reader, and the harness hands both back through the recorder. `SharedContract` asserts
+the family's three answers over those, and `Contract` keeps only the two could-not-look cases that
+are this member's own. The subprocess smoke case is skipped (`smoke=False`) because standing in for
+an HTTP appliance needs a server rather than a binary; the in-process seam still covers the contract.
 
 THE APPLIANCE PAYLOADS ARE CONSTRUCTED, NOT CAPTURED, and that is the one place this suite departs
 from `scripts/tests/fixtures/README.md`'s rule. There is no captured library for `pool/dataset`,

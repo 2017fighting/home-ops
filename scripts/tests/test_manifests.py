@@ -12,7 +12,6 @@ parser is imported at the point of use, so a member that only reads a cluster ne
 
 from __future__ import annotations
 
-import os
 import pathlib
 import sys
 import tempfile
@@ -24,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import manifests  # noqa: E402
 import outcome  # noqa: E402
-from harness import init_git_repo  # noqa: E402
+from harness import git, init_git_repo  # noqa: E402
 
 MANIFEST = """\
 apiVersion: v1
@@ -87,7 +86,7 @@ class TrackedYaml(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
         if stage:
-            os.system(f"cd {self.root} && git add {rel} >/dev/null 2>&1")
+            git(self.root, "add", rel)
 
     def test_a_tracked_manifest_under_a_root_is_read_with_its_documents(self):
         self.write("apps/qui/helmrelease.yaml", MANIFEST)

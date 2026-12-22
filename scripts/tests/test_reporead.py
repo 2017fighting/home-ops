@@ -242,6 +242,7 @@ class TheSplit(unittest.TestCase):
         "reporead.py",
         "outcome.py",
         "sources.py",
+        "manifests.py",
         "buildroots.py",
         "ns-audit.py",
         "pv-audit.py",
