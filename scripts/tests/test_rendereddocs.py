@@ -127,6 +127,32 @@ class JudgeableTest(unittest.TestCase):
         self.assertIs(rendereddocs.judgeable([doc]).kept[0], doc)
 
 
+class ConformTextTest(unittest.TestCase):
+    """The `conform` half the manifest records: empty text is `conform: null`."""
+
+    def test_a_clean_render_is_reused_verbatim(self) -> None:
+        conform = rendereddocs.conform_text(yamlio.load_all(PLAIN), PLAIN)
+        self.assertEqual(conform.text, PLAIN)
+        self.assertEqual(conform.withheld, 0)
+
+    def test_a_mixed_render_keeps_only_the_judgeable_documents(self) -> None:
+        text = "\n---\n".join([PLAIN, FULLY_ENCRYPTED, PARTIALLY_ENCRYPTED])
+        conform = rendereddocs.conform_text(yamlio.load_all(text), text)
+        self.assertEqual(conform.withheld, 2)
+        self.assertEqual([d["kind"] for d in yamlio.load_all(conform.text)], ["Namespace"])
+
+    def test_an_all_ciphertext_render_answers_empty_text(self) -> None:
+        conform = rendereddocs.conform_text(yamlio.load_all(FULLY_ENCRYPTED), FULLY_ENCRYPTED)
+        self.assertEqual(conform.text, "")
+        self.assertEqual(conform.withheld, 1)
+
+    def test_conform_text_uses_the_parsed_documents_not_the_text(self) -> None:
+        """`buildroots` already parsed once; a malformed `stdout` is never re-read."""
+        conform = rendereddocs.conform_text(yamlio.load_all(FULLY_ENCRYPTED), "not: [valid")
+        self.assertEqual(conform.text, "")
+        self.assertEqual(conform.withheld, 1)
+
+
 class JudgeableTextTest(unittest.TestCase):
     """The text half, which is what the kubeconform pass reads."""
 

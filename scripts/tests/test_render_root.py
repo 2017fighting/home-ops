@@ -72,6 +72,7 @@ PASS_THROUGH = SCRIPTS / "render-root.sh"
 sys.path.insert(0, str(SCRIPTS))
 
 import buildroots  # noqa: E402
+import rendermanifest  # noqa: E402
 from harness import git, hermetic_git_env, init_git_repo  # noqa: E402
 
 CONFIGMAP = """\
@@ -328,6 +329,26 @@ class RootDiscoveryTest(unittest.TestCase):
             ],
         )
 
+    def test_an_app_with_a_kustomization_is_only_a_kustomization_root(self) -> None:
+        """A kustomization.yaml in an app dir makes it one root, not a root plus a plain root.
+
+        `renderable_roots` is what `--render-all` iterates, so a duplicate entry renders the
+        same directory twice and writes two manifest records for it.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._init_git(
+                root,
+                {
+                    "apps/foo/kustomization.yaml": KUSTOMIZATION.format(listed="x.yaml"),
+                    "apps/foo/x.yaml": CONFIGMAP.format(name="foo"),
+                },
+            )
+            inv = buildroots.discover_tracked(root)
+        self.assertEqual(inv.kustomization_roots, ("apps/foo",))
+        self.assertEqual(inv.renderable_plain_roots, ())
+        self.assertEqual(inv.renderable_roots, ("apps/foo",))
+
     def test_list_ignores_untracked_dirs_while_single_render_reads_disk(self) -> None:
         """Gated `--list` matches CI's git index; local single-root render works before `git add`."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -437,12 +458,21 @@ class RootDiscoveryTest(unittest.TestCase):
 
             self.assertEqual(proc.returncode, 1, proc.stderr)
             self.assertIn(":: rendering 2 build roots on 2 workers", proc.stdout)
-            files = sorted(p.name for p in out_dir.iterdir())
-            self.assertEqual(files, ["001__apps__whoami.yaml"])
+            files = sorted(p.name for p in out_dir.glob("*.yaml"))
+            self.assertEqual(files, ["001.yaml"])
+            records = rendermanifest.read(out_dir)
+            self.assertEqual(
+                [(r.file, r.kind, r.root, r.name, r.conform, r.failure is not None) for r in records],
+                [
+                    ("000.yaml", "root", "apps/broken", None, None, True),
+                    ("001.yaml", "root", "apps/whoami", None, None, False),
+                ],
+            )
+            self.assertIn("kustomize build FAILED", records[0].failure or "")
             self.assertIn(":: apps/broken — kustomize build FAILED", proc.stderr)
             self.assertIn("    ", proc.stderr)
             self.assertIn("note.yaml", proc.stderr)
-            self.assertIn("name: whoami", (out_dir / "001__apps__whoami.yaml").read_text())
+            self.assertIn("name: whoami", (out_dir / "001.yaml").read_text())
 
     def test_render_all_renders_tracked_resourcesets_and_ignores_untracked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -483,12 +513,18 @@ class RootDiscoveryTest(unittest.TestCase):
 
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn(":: ResourceSet render: 1 file(s)", proc.stdout)
-            files = sorted(p.name for p in out_dir.iterdir())
+            files = sorted(p.name for p in out_dir.glob("*.yaml"))
+            self.assertEqual(files, ["000.yaml", "001.yaml", "002.yaml"])
+            records = rendermanifest.read(out_dir)
             self.assertEqual(
-                files,
-                ["000__apps__whoami.yaml", "001__clusters__home.yaml", "002__rset__apps.yaml"],
+                [(r.file, r.kind, r.root, r.name) for r in records],
+                [
+                    ("000.yaml", "root", "apps/whoami", None),
+                    ("001.yaml", "root", "clusters/home", None),
+                    ("002.yaml", "resourceset", None, "apps"),
+                ],
             )
-            self.assertIn("rendered-apps", (out_dir / "002__rset__apps.yaml").read_text())
+            self.assertIn("rendered-apps", (out_dir / "002.yaml").read_text())
 
     def test_render_all_attributes_resourceset_failure_and_omits_partial_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -517,10 +553,20 @@ class RootDiscoveryTest(unittest.TestCase):
             )
 
             self.assertEqual(proc.returncode, 1, proc.stderr)
-            files = sorted(p.name for p in out_dir.iterdir())
-            self.assertIn("002__rset__apps.yaml", files)
-            self.assertNotIn("003__rset__broken.yaml", files)
+            files = sorted(p.name for p in out_dir.glob("*.yaml"))
+            self.assertIn("002.yaml", files)
+            self.assertNotIn("003.yaml", files)
             self.assertFalse(any(name.endswith(".buildfail") for name in files), files)
+            records = rendermanifest.read(out_dir)
+            self.assertEqual(
+                [r.file for r in records], ["000.yaml", "001.yaml", "002.yaml", "003.yaml"]
+            )
+            self.assertEqual(
+                (records[2].kind, records[2].name, records[2].failure),
+                ("resourceset", "apps", None),
+            )
+            self.assertEqual((records[3].kind, records[3].name, records[3].conform), ("resourceset", "broken", None))
+            self.assertIn("ResourceSet render FAILED", records[3].failure or "")
             self.assertIn(":: clusters/home/broken.yaml — ResourceSet render FAILED", proc.stderr)
             self.assertIn("    template evaluation failed", proc.stderr)
 
@@ -735,12 +781,17 @@ metadata:
         # (ADR-0082; `server-dry-run.py`'s "a skip must never read as a pass", #488).
         self.assertIn("rendering the Cluster Domain as example.com", err)
         self.assertEqual(len(err.strip().splitlines()), 1, err)
-        self.assertEqual(sorted(p.name for p in out.iterdir()), ["000__apps__probe.yaml"])
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["000.yaml", "manifest.json"])
+        records = rendermanifest.read(out)
+        self.assertEqual(
+            [(r.file, r.kind, r.root, r.name, r.conform, r.failure) for r in records],
+            [("000.yaml", "root", "apps/probe", None, None, None)],
+        )
 
     def test_an_unnamespaced_root_fails_the_pass_and_names_the_render(self) -> None:
         rc, _, log, err = self.build("probe", "")
         self.assertEqual(rc, 1, err)
-        self.assertIn(":: 000__apps__probe.yaml: ConfigMap/probe has no metadata.namespace", err)
+        self.assertIn(":: apps/probe: ConfigMap/probe has no metadata.namespace", err)
         self.assertIn("Flux's apply is where it breaks", err)
         self.assertNotIn("namespaces:", log, "a failing guardrail must not print its clean line")
 
@@ -773,22 +824,70 @@ metadata:
         self.assertEqual(rc, 0, err.getvalue())
         self.assertEqual(load_spy.call_count, 3)
         self.assertEqual(
-            sorted(p.name for p in out.iterdir()),
-            ["000__apps__cipher.yaml", "001__apps__clean.yaml", "002__apps__mixed.yaml"],
+            sorted(p.name for p in out.glob("*.yaml")),
+            ["000.yaml", "001.yaml", "002.yaml"],
         )
         self.assertEqual(
-            sorted(p.name for p in conform.iterdir()),
-            ["001__apps__clean.yaml", "002__apps__mixed.yaml"],
+            sorted(p.name for p in conform.glob("*.yaml")),
+            ["001.yaml", "002.yaml"],
         )
         self.assertEqual(
-            (conform / "001__apps__clean.yaml").read_text(encoding="utf-8"),
-            (out / "001__apps__clean.yaml").read_text(encoding="utf-8"),
+            (conform / "001.yaml").read_text(encoding="utf-8"),
+            (out / "001.yaml").read_text(encoding="utf-8"),
         )
-        mixed_conform = (conform / "002__apps__mixed.yaml").read_text(encoding="utf-8")
+        mixed_conform = (conform / "002.yaml").read_text(encoding="utf-8")
         self.assertIn("kind: ConfigMap", mixed_conform)
         self.assertNotIn("sops:", mixed_conform)
         self.assertIn(
             ":: conform: 2 render(s) for the schema pass, 2 ciphertext document(s) withheld",
+            log.getvalue(),
+        )
+        records = rendermanifest.read(out)
+        self.assertEqual(
+            [(r.file, r.root, r.conform) for r in records],
+            [
+                ("000.yaml", "apps/cipher", None),
+                ("001.yaml", "apps/clean", "001.yaml"),
+                ("002.yaml", "apps/mixed", "002.yaml"),
+            ],
+        )
+
+    def test_an_all_ciphertext_tree_still_writes_a_manifest_record_for_admission(self) -> None:
+        """The fail-open this refactor closes: empty conform dir, non-empty manifest record.
+
+        `validate.sh` gates admission on the manifest having a record, not on the schema
+        directory being non-empty, so this render must still reach `server-dry-run`.
+        """
+        path = self.root / "apps" / "cipher" / "secret.sops.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "apiVersion: ENC[AES256_GCM,data:Fx8=]\nkind: ENC[AES256_GCM,data:eGn8=]\n"
+            "metadata:\n  name: ENC[AES256_GCM,data:gyq=]\n  namespace: ENC[AES256_GCM,data:ns=]\n",
+            encoding="utf-8",
+        )
+        git(self.root, "add", "-A")
+        out = self.root / "renders"
+        conform = self.root / "conform"
+        err, log = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(log):
+            rc = buildroots.render_all(self.root, out, jobs=1, conform_dir=conform, err_stream=err)
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(
+            sorted(p.name for p in out.glob("*.yaml")), ["000.yaml"]
+        )
+        self.assertEqual(sorted(p.name for p in conform.glob("*.yaml")), [])
+        records = rendermanifest.read(out)
+        self.assertEqual(len(records), 1, "admission is gated on the manifest record count")
+        self.assertEqual(
+            (records[0].file, records[0].kind, records[0].root, records[0].conform),
+            ("000.yaml", "root", "apps/cipher", None),
+        )
+        count = io.StringIO()
+        with contextlib.redirect_stdout(count):
+            self.assertEqual(rendermanifest.main(["--count", str(out)]), 0)
+        self.assertEqual(count.getvalue().strip(), "1", "validate.sh's admission gate sees a record")
+        self.assertIn(
+            ":: conform: 0 render(s) for the schema pass, 1 ciphertext document(s) withheld",
             log.getvalue(),
         )
 
