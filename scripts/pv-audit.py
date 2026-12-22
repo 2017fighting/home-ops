@@ -24,13 +24,13 @@ below is where that human records it, so keeping one does not mean failing this
 audit forever.
 
 Usage:  mise run pv-audit
-Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: 2 also covers
+Exit:   the family's 0/1/2 (scripts/outcome.py), with this member's caveat: 2 also covers
         git's index being unreadable and a declared set that derives empty. An individual manifest
         that cannot be parsed is NOT in that list — it is skipped on purpose (a file this script
         cannot read is lint's problem, and lint fails the push over it), which is why the declared
         set is also asserted non-empty.
 
-Streams: `emit` splits them (scripts/audit_common.py): everything is diagnostic except the single
+Streams: `emit` splits them (scripts/outcome.py): everything is diagnostic except the single
 OK line, which is the only thing on stdout — so `mise run pv-audit > /dev/null` still shows the
 report and a caller can read stdout as one line. This matches scripts/ns-audit.py (whose stdout is
 likewise only its OK line) rather than scripts/lint.py (which prints violations to stdout); the
@@ -42,8 +42,8 @@ import re
 import sys
 from dataclasses import dataclass
 
-from audit_common import (
-    AuditError,
+from outcome import (
+    CouldNotLook,
     Outcome,
     Refusal,
     emit,
@@ -51,11 +51,9 @@ from audit_common import (
     refuse_empty,
     run_cli,
 )
-from clusterread import (
-    kubectl_json,
-    pv_backing,
-    tracked_yaml_docs,
-)
+from manifests import tracked_yaml_docs
+from pvshape import pv_backing
+from sources import SOURCES, Sources
 
 # The git reader, imported rather than re-written: ONE `git ls-files` between every tool that
 # reads the tree is what makes "which files exist" a question they cannot answer differently
@@ -93,9 +91,9 @@ def declared_pv_names(root: str = REPOSITORY) -> set[str]:
     Covers both ResourceSet templates (such as the hardlink substrate, ADR-0016)
     expanded per row and literal PersistentVolume documents anywhere under the
     three Flux roots (such as static mirrors, ADR-0001 §amendment 2026-11-06).
-    Reads strictly git's index via :func:`audit_common.tracked_yaml_docs`, matching
+    Reads strictly git's index via :func:`manifests.tracked_yaml_docs`, matching
     ``scripts/lint.py`` and ``scripts/ns-audit.py`` so untracked working-tree manifests
-    never mask orphaned cluster volumes. Raises :class:`AuditError` if ``root`` is not
+    never mask orphaned cluster volumes. Raises :class:`CouldNotLook` if ``root`` is not
     a git checkout.
     """
     names: set[str] = set()
@@ -228,21 +226,23 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main(*, kubectl=None, declared_pvs=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    derive_pvs = declared_pv_names if declared_pvs is None else declared_pvs
+def main(*, root: str = REPOSITORY, reads: Sources = SOURCES) -> int:
+    """Derive from the checkout at `root`, judge the live volumes, report.
+
+    `root` is an input rather than a Source: the checkout is what this member JUDGES.
+    """
     try:
-        declared = derive_pvs()
-    except AuditError as err:
-        raise AuditError(f"cannot derive the declared set — git's index ({err})") from err
+        declared = declared_pv_names(root)
+    except CouldNotLook as err:
+        raise CouldNotLook(f"cannot derive the declared set — git's index ({err})") from err
 
     if not declared:
         # Same reason as ns-audit's: the judge refuses a blank derivation, but getting there
         # would read the cluster first, and there is nothing to judge.
         return emit(PROGRAM, Outcome.from_refusal(refuse_blank_derivation("PersistentVolumes")))
 
-    items = read_k8s("get", "pv").get("items") or []
-    live_ns = {ns["metadata"]["name"] for ns in (read_k8s("get", "ns").get("items") or [])}
+    items = reads.kubectl("get", "pv").get("items") or []
+    live_ns = {ns["metadata"]["name"] for ns in (reads.kubectl("get", "ns").get("items") or [])}
     judged = judge(items, live_ns, declared)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))

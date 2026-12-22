@@ -10,8 +10,8 @@ Service, the port or the credential moves.
 THE CONTRACT IS THE REASON IT IS A MODULE AND NOT A SCRIPT (#473). `scripts/query.sh` used to
 promise `0` answered / `2` could not look and then deliver `1` from `${1:?usage}` and `2`–`5`
 from an untrapped `jq` — the shell's own statuses, leaking past the contract at three different
-sites. Here every "could not look" is ONE exception — `audit_common.AuditError`, the family's —
-and `audit_common.run_cli` is the only thing that turns it into an exit code. There is no second
+sites. Here every "could not look" is ONE exception — `outcome.CouldNotLook`, the family's —
+and `outcome.run_cli` is the only thing that turns it into an exit code. There is no second
 path to process exit: no `sys.exit` below `main`, no status handed out of a command substitution,
 no `set -e` to make a failure look like whatever failed.
 
@@ -59,7 +59,7 @@ import subprocess
 import sys
 import urllib.parse
 
-import audit_common
+import outcome
 
 # The `<program>: ` prefix on every could-not-look line, the same word the shell adapter used.
 PROGRAM = "query"
@@ -113,13 +113,13 @@ def store_path(store: Store, expr: str) -> str:
 
 # ---------------------------------------------------------------- the ports
 Proxy = Callable[[str], str]
-"""An apiserver proxy path in, the store's response text out — `AuditError` when it cannot be asked."""
+"""An apiserver proxy path in, the store's response text out — `CouldNotLook` when it cannot be asked."""
 
 Http = Callable[[str, Mapping[str, str], bool], str]
 """A URL, the headers to send and whether to skip TLS verification in, the response body out."""
 
 Jq = Callable[[str, str], str]
-"""A document and a jq filter in, the filtered text out — `AuditError` when the filter cannot run."""
+"""A document and a jq filter in, the filtered text out — `CouldNotLook` when the filter cannot run."""
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,7 @@ class Ports:
 
 # ---------------------------------------------------------------- the adapters
 def _run(argv: Sequence[str], what: str, *, stdin: str | None = None) -> str:
-    """Run one program and return its stdout, or raise `AuditError` naming why it could not answer.
+    """Run one program and return its stdout, or raise `CouldNotLook` naming why it could not answer.
 
     The one place a missing binary and a non-zero status become "could not look". `what` is the
     caller's sentence for the run ("kubectl get --raw", "curl", "jq"), because the first line of
@@ -147,10 +147,10 @@ def _run(argv: Sequence[str], what: str, *, stdin: str | None = None) -> str:
     try:
         done = subprocess.run(argv, input=stdin, capture_output=True, text=True, check=False)
     except FileNotFoundError as err:
-        raise audit_common.AuditError(f"{argv[0]} not found in PATH") from err
+        raise outcome.CouldNotLook(f"{argv[0]} not found in PATH") from err
     if done.returncode != 0:
         first = done.stderr.strip().splitlines()[0] if done.stderr.strip() else "no stderr"
-        raise audit_common.AuditError(f"{what} failed (exit {done.returncode}): {first}")
+        raise outcome.CouldNotLook(f"{what} failed (exit {done.returncode}): {first}")
     return done.stdout
 
 
@@ -221,7 +221,7 @@ def pve(
     environ = os.environ if env is None else env
     for name in PVE_ENV:
         if not environ.get(name):
-            raise audit_common.AuditError(
+            raise outcome.CouldNotLook(
                 f"{name} is unset — run this from an interactive shell (chezmoi env.d, ADR-0011)"
             )
     endpoint = environ["PROXMOX_VE_ENDPOINT"]
@@ -230,8 +230,8 @@ def pve(
     insecure = environ.get("PROXMOX_VE_INSECURE") == "true"
     try:
         body = ports.http(url, {"Authorization": f"PVEAPIToken={token}"}, insecure)
-    except audit_common.AuditError as err:
-        raise audit_common.AuditError(f"PVE API GET {path} failed on {endpoint}: {err}") from err
+    except outcome.CouldNotLook as err:
+        raise outcome.CouldNotLook(f"PVE API GET {path} failed on {endpoint}: {err}") from err
     return ports.jq(body, filter_expression)
 
 
@@ -239,17 +239,17 @@ def pve(
 def _arity(args: Sequence[str], wanted: str, surface: str) -> None:
     """Refuse a wrong argument count here, where it is a could-not-look rather than a traceback."""
     if len(args) < 1 or len(args) > (2 if surface == "pve" else 1):
-        raise audit_common.AuditError(f"{surface} takes {wanted}, got {len(args)} — {USAGE}")
+        raise outcome.CouldNotLook(f"{surface} takes {wanted}, got {len(args)} — {USAGE}")
 
 
 def main(argv: Sequence[str]) -> int:
-    """`prom` / `logs` / `pve`, with the exit-2 contract enforced by `audit_common.run_cli`."""
+    """`prom` / `logs` / `pve`, with the exit-2 contract enforced by `outcome.run_cli`."""
 
     def run() -> int:
         surface = argv[0] if argv else ""
         args = list(argv[1:])
         if surface not in ("prom", "logs", "pve"):
-            raise audit_common.AuditError(f'unknown surface "{surface}" — {USAGE}')
+            raise outcome.CouldNotLook(f'unknown surface "{surface}" — {USAGE}')
         _arity(
             args,
             "one argument" if surface != "pve" else "one argument and an optional jq filter",
@@ -264,7 +264,7 @@ def main(argv: Sequence[str]) -> int:
             sys.stdout.write(pve(args[0], *args[1:]))
         return 0
 
-    return audit_common.run_cli(PROGRAM, run)
+    return outcome.run_cli(PROGRAM, run)
 
 
 if __name__ == "__main__":

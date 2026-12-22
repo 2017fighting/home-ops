@@ -14,7 +14,7 @@ WHAT IT DECIDES: which items are addressable, in what order, and what a node wit
 WHAT IT DELIBERATELY DOES NOT DECIDE — the empty read. The two callers answer it differently
 and both are right for their own subject. `spegel-verify` renders it as
 `refuse_empty("nodes")`: an audit that cannot see the cluster has nothing to report.
-`verify-images` raises an `AuditError` naming its own `--nodes` override, because the upgrade
+`verify-images` raises an `CouldNotLook` naming its own `--nodes` override, because the upgrade
 check HAS an escape hatch to offer and the mirror audit does not. Folding those two sentences
 together would make one of them lie about what the caller can do next, so the module carries
 only the sentence both of them actually share (`NodeRead.reason`).

@@ -24,9 +24,9 @@ Usage:
   VOIDAUTH_PASSWORD=… scripts/voidauth-bootstrap.py            # dry run: report drift, exit 1
   VOIDAUTH_PASSWORD=… scripts/voidauth-bootstrap.py --apply    # create/patch what differs
 
-Exit codes follow `audit_common`: 0 clean, 1 drift (or, under --apply, applied), 2 could not look.
+Exit codes follow `outcome`: 0 clean, 1 drift (or, under --apply, applied), 2 could not look.
 The password is read from the environment; when absent the script answers 2 rather than prompting,
-because a prompt is a thing a CI run cannot answer. Stdlib + this repo's `audit_common` and
+because a prompt is a thing a CI run cannot answer. Stdlib + this repo's `outcome` and
 `clusterdomain` only.
 """
 
@@ -49,7 +49,7 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from audit_common import Outcome, emit  # noqa: E402
+from outcome import Outcome, emit  # noqa: E402
 import clusterdomain  # noqa: E402
 
 PROGRAM = "voidauth-bootstrap"

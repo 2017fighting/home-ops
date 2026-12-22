@@ -26,7 +26,7 @@ from auditharness import (  # noqa: E402
     LANCACHE,
     load_lancache,
 )
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 
 
 class LancacheAnswersTest(unittest.TestCase):
@@ -147,23 +147,23 @@ class LancacheAnswersTest(unittest.TestCase):
 
         skipped = lz.judge(None, upstream_label="/absent")
         skip_outcome = lz.render(skipped)
-        self.assertIs(skip_outcome.status, audit_common.Status.SKIPPED)
+        self.assertIs(skip_outcome.status, outcome.Status.SKIPPED)
         self.assertIn("SKIP (no uklans/cache-domains clone at /absent", skip_outcome.summary)
 
         clean = lz.judge([self.ZONE], [self.ZONE], upstream_label="/up")
         clean_outcome = lz.render(clean)
-        self.assertIs(clean_outcome.status, audit_common.Status.CLEAN)
+        self.assertIs(clean_outcome.status, outcome.Status.CLEAN)
         self.assertEqual(clean_outcome.ok_line, "1 zones match upstream (services: steam; /up)")
 
         drift = lz.judge([self.ZONE, "extra.steamcontent.com"], [self.ZONE, "stale.example"], upstream_label="/up")
         drift_outcome = lz.render(drift)
-        self.assertIs(drift_outcome.status, audit_common.Status.FOUND)
+        self.assertIs(drift_outcome.status, outcome.Status.FOUND)
         self.assertEqual(
             drift_outcome.details,
             ("  upstream only: extra.steamcontent.com", "  corefile only: stale.example"),
         )
         wrote_outcome = lz.render(drift, wrote_path="/tmp/Corefile")
-        self.assertIs(wrote_outcome.status, audit_common.Status.CLEAN)
+        self.assertIs(wrote_outcome.status, outcome.Status.CLEAN)
         self.assertEqual(wrote_outcome.ok_line, "wrote 2 zones to /tmp/Corefile")
 
     def test_write_updates_corefile_single_line_and_succeeds_on_rerun(self):

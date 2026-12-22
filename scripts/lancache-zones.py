@@ -47,7 +47,7 @@ import pathlib
 import re
 import sys
 
-from audit_common import AuditError, Outcome, emit, run_cli
+from outcome import CouldNotLook, Outcome, emit, run_cli
 
 PROGRAM = "lancache-zones"
 
@@ -130,7 +130,7 @@ def parse_corefile(text: str, *, label: str = "Corefile") -> CorefileState:
     match = ZONE_RE.search(text)
     if not match:
         # Not a finding: nothing here says the list is wrong, only that this check cannot see it.
-        raise AuditError(f"could not find the lancache zone line in {label}")
+        raise CouldNotLook(f"could not find the lancache zone line in {label}")
     return CorefileState(
         text=text,
         span_start=match.start(),
@@ -146,7 +146,7 @@ def read_corefile(corefile: str) -> CorefileState:
     try:
         text = pathlib.Path(corefile).read_text(encoding="utf-8")
     except OSError as err:
-        raise AuditError(f"cannot read {corefile}: {err}") from err
+        raise CouldNotLook(f"cannot read {corefile}: {err}") from err
     return parse_corefile(text, label=corefile)
 
 

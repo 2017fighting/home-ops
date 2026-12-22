@@ -28,7 +28,7 @@ Usage:
   uv run scripts/embeddedpy.py --write    # rewrite every block from its .py source
   uv run scripts/embeddedpy.py --list     # `<configmap>:data.<key> <- <source>` per block
 
-The exit contract is `scripts/audit_common.py`'s: 0 one clean line on stdout, 1 findings
+The exit contract is `scripts/outcome.py`'s: 0 one clean line on stdout, 1 findings
 on stderr, 2 could not look (an empty discovery is exit 2, never a green run).
 """
 
@@ -42,7 +42,7 @@ import sys
 
 import yaml
 
-from audit_common import AuditError, Outcome, emit, run_cli
+from outcome import CouldNotLook, Outcome, emit, run_cli
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -99,7 +99,7 @@ def _tracked_manifests(root: pathlib.Path) -> list[str]:
     try:
         return reporead.tracked_yaml(root, reporead.MANIFEST_ROOTS)
     except reporead.RepoReadError as err:
-        raise AuditError(str(err)) from err
+        raise CouldNotLook(str(err)) from err
 
 
 def _scalar(node: yaml.Node, key: str) -> str | None:
@@ -177,7 +177,7 @@ def discover(root: pathlib.Path | str = REPO) -> tuple[Block, ...]:
         try:
             text = (base / rel).read_text(encoding="utf-8")
         except OSError as err:
-            raise AuditError(f"cannot read {rel}: {err}") from err
+            raise CouldNotLook(f"cannot read {rel}: {err}") from err
         found.extend(blocks_in(text, rel))
     return tuple(found)
 
@@ -186,7 +186,7 @@ def _tracked_sources(root: pathlib.Path) -> list[str]:
     try:
         tracked = reporead.git_ls_files(root)
     except reporead.RepoReadError as err:
-        raise AuditError(str(err)) from err
+        raise CouldNotLook(str(err)) from err
     prefixes = tuple(f"{r}/" for r in SOURCE_ROOTS)
     return sorted(rel for rel in tracked if rel.endswith(".py") and rel.startswith(prefixes))
 
@@ -264,7 +264,7 @@ def plan(root: pathlib.Path | str = REPO) -> Plan:
         try:
             texts[rel] = (base / rel).read_text(encoding="utf-8")
         except OSError as err:
-            raise AuditError(f"cannot read {rel}: {err}") from err
+            raise CouldNotLook(f"cannot read {rel}: {err}") from err
 
     for block in blocks:
         program = block.program

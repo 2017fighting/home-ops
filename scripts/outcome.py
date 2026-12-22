@@ -1,9 +1,14 @@
-"""The audit family's exit-code, cluster-read, tracked-YAML and report contract, in one place.
+"""The audit family's ANSWER, as a value: exit codes, the printed grammar, and the one raised refusal.
 
-Not a script — imported by the audits beside it (`ns-audit`, `pv-audit`, `pvc-audit`, `va-audit`,
-`image-audit`, `spegel-verify`) and, for the exit-2 half only, by `lookups` and `verify-images`.
-`render-namespace-check` was the eighth member until #477 folded it into the render pass, where
-the evidence it judges is produced.
+Not a script — imported by the audits beside it (CONTEXT.md "Outcome" names the nine members) and,
+for the exit-2 half only, by `lookups` and `verify-images`. `render-namespace-check` was the eighth
+member until #477 folded it into the render pass, where the evidence it judges is produced.
+
+WHAT IS *NOT* HERE. The environment a member asks — the cluster, a node, the metrics store, the
+appliance — is `sources.py`, and the repository's tracked manifests are `manifests.py`. This module
+holds the answer and nothing about the question: it never spawns a process, never opens a file, and
+imports nothing of ours, which is what lets it be the one thing every member, every suite and two
+non-members can depend on without paying for anything.
 
 THE CONTRACT, which every member answers in:
 
@@ -24,11 +29,12 @@ neither green nor red, and two non-fatal answers do not need two numbers.
 
 Two success-free answers rather than one, because a caller has to be able to tell "nothing is
 wrong" from "I could not see". Failed cluster reads, malformed JSON, missing binaries, and broken
-git-index derivations raise `AuditError` rather than calling `sys.exit(2)` deep in library code;
-the single CLI boundary `run_cli(program, fn)` translates `AuditError` into `<program>: <reason>`
-on stderr and exit status 2. Callers needing a non-fatal per-detail read (like `ns-audit` counting
-inside an already-flagged namespace) use `try_kubectl_json(...)`, which catches `AuditError` cleanly
-without trapping `SystemExit` or hijacking `stderr`.
+git-index derivations raise `CouldNotLook` rather than calling `sys.exit(2)` deep in library code;
+the single CLI boundary `run_cli(program, fn)` translates `CouldNotLook` into `<program>: <reason>`
+on stderr and exit status 2. A caller that needs a non-fatal per-detail answer (`ns-audit`
+counting inside an already-flagged namespace) catches it AT ITS ONE CALL SITE and finishes the
+judgement — the port offers no tolerant twin, because tolerance is a decision a judge makes about
+its own subject rather than a shape the interface advertises.
 
 `program` is passed explicitly (`run_cli`, `ok_line`, `report`, `emit`) rather than read from
 process-global `sys.argv[0]`, so in-process callers and tests do not mutate interpreter state to
@@ -49,7 +55,7 @@ keeps its own reads and its own sentences; what it no longer owns is the sequenc
 
 WHY THE JUDGE RETURNS A `Refusal` INSTEAD OF RAISING. "Could not look" has two sources, and they
 are not the same question: the environment (kubectl, talosctl, git, sops) is not reachable, which
-stays an `AuditError` raised at the read and translated once by `run_cli`; and the input was
+stays an `CouldNotLook` raised at the read and translated once by `run_cli`; and the input was
 reached but cannot support a clean answer (an empty read, a blank derivation), which is a fact
 about the data and is therefore a VALUE the judge returns. The judge is total so it can be a pure
 function of what was read, and `refuse_empty`/`refuse_blank_derivation` are the two sentences the
@@ -80,18 +86,11 @@ the dataclass by hand. A clean outcome is the only one with a stdout line, so "a
 leak onto stdout" and "an empty read is never OK" are properties of the type rather than
 conventions the suite has to police.
 
-Note on dependencies: PyYAML is imported lazily inside the YAML helpers (`load_yaml_docs`,
-`tracked_yaml_docs`) rather than at module import time. Until #537 that was a necessity — four
-members (`pvc-audit`, `va-audit`, `image-audit`, `spegel-verify`) declared an EMPTY PEP 723
-dependency list and could not pay for the parser — and now it is the family's import floor by
-convention: `scripts/tests/test_audit_common.py` pins that this module's own imports are stdlib
-only, so importing it never drags a parser in. `reporead` —
-the git reader `tracked_yaml_docs` walks the index with — is stdlib-only, so IT is imported at
-the top: until 2026-12-05 the reader lived in `scripts/lintrepo.py`, whose own `import yaml`
-would have broken those members, which is why this module reached into it from INSIDE a function
-and translated the lint's `CannotRun` into `AuditError` there. The reader now has no yaml to
-leak and `RepoReadError` is nobody's dialect, so the translation below is a sentence rather than
-a workaround.
+Note on dependencies: stdlib only, and `tests/test_outcome.py` pins it — no YAML, no `yamlio`, no
+`reporead`, no `subprocess`. Until #537 that floor was a necessity (four members declared an EMPTY
+PEP 723 dependency list and could not pay for a parser) and it is kept deliberately now: a member
+that only reads a cluster should not load a YAML parser to learn an exit code. The parser lives
+where the reads do (`manifests.py`, lazily), and the processes live in `sources.py`.
 """
 
 from __future__ import annotations
@@ -103,7 +102,7 @@ from enum import Enum
 import sys
 
 
-class AuditError(Exception):
+class CouldNotLook(Exception):
     """Raised when an audit cannot complete a trusted read — translated to exit 2 at the CLI."""
 
 
@@ -118,10 +117,10 @@ def report(text: str, *, program: str) -> None:
 
 
 def run_cli(program: str, fn: Callable[[], int]) -> int:
-    """Run an audit CLI function, translating `AuditError` into an exit-2 report on stderr."""
+    """Run an audit CLI function, translating `CouldNotLook` into an exit-2 report on stderr."""
     try:
         return fn()
-    except AuditError as err:
+    except CouldNotLook as err:
         report(str(err), program=program)
         return 2
 
@@ -319,15 +318,3 @@ def emit(program: str, outcome: Outcome) -> int:
     if outcome.ok_line is not None:
         ok_line(outcome.ok_line, program=program)
     return _CODES[outcome.status]
-
-
-def require_yaml(program_hint: str = "audit"):
-    """Import PyYAML lazily so stdlib-only callers pay no parser cost until needed."""
-    try:
-        import yaml
-    except ImportError as err:  # pragma: no cover - depends on interpreter environment
-        raise AuditError(
-            f"pyyaml is not available — run this the way its row does, 'mise run {program_hint}', "
-            f"so the project environment (pyproject.toml + uv.lock) is what answers"
-        ) from err
-    return yaml

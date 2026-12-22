@@ -28,7 +28,7 @@ SCRIPT_PATH = SCRIPTS_DIR / "verify-images.py"
 NODES_FIXTURE = TESTS_DIR / "fixtures" / "nodes.json"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 
 
 def _load_verify_images():
@@ -134,18 +134,18 @@ class VerifyImagesPlanTest(unittest.TestCase):
     def test_read_schematics_refuses_mismatch_and_missing_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = _write_tf_repo(pathlib.Path(tmp), output_id="e" * 64)
-            with self.assertRaises(audit_common.AuditError) as ctx:
+            with self.assertRaises(outcome.CouldNotLook) as ctx:
                 vi.read_schematics(root)
             self.assertIn("schematic mismatch", str(ctx.exception))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = _write_tf_repo(pathlib.Path(tmp), main_id=BASE_ID)
-            with self.assertRaises(audit_common.AuditError) as ctx:
+            with self.assertRaises(outcome.CouldNotLook) as ctx:
                 vi.read_schematics(root)
             self.assertIn("distinct base and nvidia", str(ctx.exception))
 
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(audit_common.AuditError):
+            with self.assertRaises(outcome.CouldNotLook):
                 vi.read_schematics(pathlib.Path(tmp))
 
     def test_k8s_minor_chain_steps_through_intermediate_minors_and_retries(self) -> None:
@@ -154,7 +154,7 @@ class VerifyImagesPlanTest(unittest.TestCase):
         def fetch(major: int, minor: int) -> str:
             attempts["count"] += 1
             if attempts["count"] == 1:
-                raise audit_common.AuditError("transient blip")
+                raise outcome.CouldNotLook("transient blip")
             return f"v{major}.{minor}.13"
 
         err = io.StringIO()
@@ -172,7 +172,7 @@ class VerifyImagesPlanTest(unittest.TestCase):
         self.assertIn("attempt 2/2", err.getvalue())
 
     def test_k8s_minor_chain_refuses_downgrade(self) -> None:
-        with self.assertRaises(audit_common.AuditError) as ctx:
+        with self.assertRaises(outcome.CouldNotLook) as ctx:
             vi.k8s_minor_chain("v1.35.10", "v1.34.9", fetch_stable=lambda *_: "v1.34.9")
         self.assertIn("older than the cluster's", str(ctx.exception))
 
@@ -199,7 +199,7 @@ class VerifyImagesPlanTest(unittest.TestCase):
             ),
         )
 
-        with self.assertRaises(audit_common.AuditError) as ctx:
+        with self.assertRaises(outcome.CouldNotLook) as ctx:
             vi.build_plan(
                 live_k8s="v1.35.10",
                 target_k8s="v1.35.10",
@@ -217,11 +217,11 @@ class VerifyImagesPlanTest(unittest.TestCase):
             vi.node_addresses(data["items"]),
             ("192.168.9.10", "192.168.9.11", "192.168.9.12"),
         )
-        with self.assertRaises(audit_common.AuditError) as ctx:
+        with self.assertRaises(outcome.CouldNotLook) as ctx:
             vi.node_addresses([{"metadata": {"name": "bad"}, "status": {"addresses": []}}])
         self.assertIn("bad", str(ctx.exception))
         # An empty read is this member's own answer: --nodes is the way out, so it says so.
-        with self.assertRaises(audit_common.AuditError) as empty:
+        with self.assertRaises(outcome.CouldNotLook) as empty:
             vi.node_addresses([])
         self.assertIn("--nodes", str(empty.exception))
 
@@ -266,10 +266,10 @@ class VerifyImagesPlanTest(unittest.TestCase):
                 ("img-b:2", "10.0.0.2"),
             ],
         )
-        outcome = vi.render(assessed)
-        self.assertEqual(outcome.status, audit_common.Status.FOUND)
-        self.assertIn("1 of 2 reference(s) did not pull everywhere", outcome.summary or "")
-        self.assertEqual(outcome.details, ("    img-b:2",))
+        rendered = vi.render(assessed)
+        self.assertEqual(rendered.status, outcome.Status.FOUND)
+        self.assertIn("1 of 2 reference(s) did not pull everywhere", rendered.summary or "")
+        self.assertEqual(rendered.details, ("    img-b:2",))
         self.assertIn("ok 2/2", err.getvalue())
         self.assertIn("FAILED 1/2", err.getvalue())
 
@@ -307,12 +307,12 @@ class VerifyImagesCliContractTest(unittest.TestCase):
 
         def fake_kubectl(*kargs: str) -> dict:
             if kubectl_fail:
-                raise audit_common.AuditError("kubectl version failed: connection refused")
+                raise outcome.CouldNotLook("kubectl version failed: connection refused")
             if kargs[:1] == ("version",):
                 return {"serverVersion": {"gitVersion": live_k8s}}
             if kargs[:2] == ("get", "nodes"):
                 return nodes_doc
-            raise audit_common.AuditError(f"unexpected kubectl args: {kargs}")
+            raise outcome.CouldNotLook(f"unexpected kubectl args: {kargs}")
 
         def default_pull(node: str, ref: str) -> tuple[int, str]:
             if pulls_log is not None:
@@ -333,7 +333,7 @@ class VerifyImagesCliContractTest(unittest.TestCase):
         import contextlib
 
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = audit_common.run_cli(
+            rc = outcome.run_cli(
                 vi.PROGRAM,
                 lambda: vi.main(
                     ["--repo", str(self.repo), *args],
@@ -440,7 +440,7 @@ class VerifyImagesCliContractTest(unittest.TestCase):
         import contextlib
 
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = audit_common.run_cli(
+            rc = outcome.run_cli(
                 vi.PROGRAM,
                 lambda: vi.main(
                     ["--repo", str(self.repo), "--talos", "v1.14.5", "--k8s", "v1.35.10", "--nodes", "192.168.9.10"],

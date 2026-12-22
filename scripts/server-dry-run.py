@@ -106,7 +106,8 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from audit_common import Outcome, emit, require_yaml, run_cli  # noqa: E402
+from outcome import Outcome, emit, run_cli  # noqa: E402
+from manifests import yaml as require_yaml  # noqa: E402
 import rendereddocs  # noqa: E402
 import reporead  # noqa: E402
 

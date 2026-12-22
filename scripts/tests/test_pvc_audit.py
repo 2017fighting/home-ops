@@ -25,7 +25,7 @@ from auditharness import (  # noqa: E402
     library,
     load_audit,
 )
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 
 
 MEMBER = Member(
@@ -149,7 +149,7 @@ class PvcAuditInProcess(unittest.TestCase):
         assessed = pvc.judge(finding["pvc"], finding["pv"], finding["statefulset"])
         self.assertIn("openlist/openlist-old-data", [r["name"] for r in assessed.unexplained])
         self.assertIsInstance(
-            pvc.judge([], clean["pv"], clean["statefulset"]), audit_common.Refusal
+            pvc.judge([], clean["pv"], clean["statefulset"]), outcome.Refusal
         )
 
 

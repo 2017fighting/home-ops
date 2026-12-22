@@ -1,11 +1,11 @@
 """Contract tests for the shared git reader (`scripts/reporead.py`).
 
 WHAT THIS SEAM IS FOR, and why it has a suite of its own. Four tools that are not the lint read
-the index — `audit_common` (for `ns`/`pv`), `buildroots`, `ns-audit`, `pv-audit` (a fifth,
+the index — `outcome` (for `ns`/`pv`), `buildroots`, `ns-audit`, `pv-audit` (a fifth,
 `ntfy-credentials-check`, left with ntfy, ADR-0074) — and until 2026-12-05 they imported the
 reader from `scripts/lintrepo.py`, a module that also owns the lint's scope and its `CannotRun`
 vocabulary.
-That made one module the home of two questions, so `audit_common` had to import it from INSIDE a
+That made one module the home of two questions, so `outcome` had to import it from INSIDE a
 function and translate its exception. The reader is now `reporead`, and the properties below are
 the ones the split has to keep true — a case here names a SHAPE OF GIT'S ANSWER, so a failure
 lands in the reader rather than in a check's wording or an audit's report.
@@ -240,8 +240,9 @@ class TheSplit(unittest.TestCase):
 
     NON_LINT_TOOLS = (
         "reporead.py",
-        "audit_common.py",
-        "clusterread.py",
+        "outcome.py",
+        "sources.py",
+        "manifests.py",
         "buildroots.py",
         "ns-audit.py",
         "pv-audit.py",

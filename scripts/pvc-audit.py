@@ -55,10 +55,10 @@ WHAT THIS DOES NOT CATCH, deliberately, so nobody mistakes it for more than it i
   - it checks the provenance of the LIVE object, not that its manifest still exists.
 
 Usage:  mise run pvc-audit
-Exit:   the family's 0/1/2 (scripts/audit_common.py), with this member's caveat: a claims read that
+Exit:   the family's 0/1/2 (scripts/outcome.py), with this member's caveat: a claims read that
         comes back empty is exit 2, because this cluster's hardlink substrate always renders
         claims.
-Streams: `emit` splits them (scripts/audit_common.py): everything diagnostic on stderr except the
+Streams: `emit` splits them (scripts/outcome.py): everything diagnostic on stderr except the
         single OK line, which is the only thing on stdout — so `mise run pvc-audit > /dev/null`
         still shows the report.
 
@@ -70,8 +70,9 @@ import re
 import sys
 from dataclasses import dataclass
 
-from audit_common import Outcome, Refusal, emit, refuse_empty, run_cli
-from clusterread import kubectl_json, pv_backing
+from outcome import Outcome, Refusal, emit, refuse_empty, run_cli
+from pvshape import pv_backing
+from sources import SOURCES, Sources
 
 PROGRAM = "pvc-audit"
 
@@ -226,11 +227,10 @@ def render(assessment: Assessment) -> Outcome:
     )
 
 
-def main(*, kubectl=None) -> int:
-    read_k8s = kubectl_json if kubectl is None else kubectl
-    claims = read_k8s("get", "pvc", "-A").get("items") or []
-    pv_items = read_k8s("get", "pv").get("items") or []
-    statefulsets = read_k8s("get", "statefulset", "-A").get("items") or []
+def main(*, reads: Sources = SOURCES) -> int:
+    claims = reads.kubectl("get", "pvc", "-A").get("items") or []
+    pv_items = reads.kubectl("get", "pv").get("items") or []
+    statefulsets = reads.kubectl("get", "statefulset", "-A").get("items") or []
     judged = judge(claims, pv_items, statefulsets)
     if isinstance(judged, Refusal):
         return emit(PROGRAM, Outcome.from_refusal(judged))

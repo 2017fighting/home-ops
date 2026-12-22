@@ -18,7 +18,7 @@ door) and its contract suite (it calls `SafeLoader` on purpose, to prove the par
 WHAT IT DOES NOT DO: FILTER. `yaml.safe_load_all` yields `None` for an empty document, and
 the callers disagree on what that means — `lintrepo._loads` KEEPS it (an empty first
 document is a `[shape]` finding: "a manifest must be a YAML mapping"), while
-`audit_common` and `buildroots` drop it. Filtering here would
+`outcome` and `buildroots` drop it. Filtering here would
 silently delete that finding; not filtering is a no-op for the callers that filter. So the
 rule is: this module answers exactly what `yaml.safe_load*` answers, and each caller keeps
 its own `if doc is not None`.

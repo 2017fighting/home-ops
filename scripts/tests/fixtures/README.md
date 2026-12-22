@@ -8,9 +8,12 @@ tests stay offline and can ride `validate.sh`.
 
 ## What the stub serves, and what it refuses
 
-The stub answers the one shape the family asks for — `-o json`, the format
-`audit_common.kubectl_json` reads — and it fails loudly on anything else, including a resource
-it has no fixture for. Until #334 it also rendered a jsonpath name list, a `--no-headers` table
+The stub answers the two shapes the family asks for — `-o json`, the format
+`sources.kubectl_json` reads, and `get --raw <apiserver proxy path>` for the one member whose read
+is the metrics store rather than a resource — and it fails loudly on anything else, including a
+resource or a query it has no fixture for. `raw.json` maps the request's decoded `query` parameter
+to the document the store would answer, and the harness derives it from the same world its
+in-process recorder is given, so the two levels cannot disagree about what they are looking at. Until #334 it also rendered a jsonpath name list, a `--no-headers` table
 and the `cluster-info` preflight, because ns-audit was bash and read the cluster three other
 ways; the member is Python now, so those went with the script rather than lingering as calls
 nobody makes. Its own docstring is the reference; the property worth knowing here is that it
@@ -173,15 +176,23 @@ the "clean" case into a finding and the test failure will look like a real bug.
 ## The recorded outputs (`audit/`)
 
 `audit/<program>/<clean|finding>.json` is one member's whole output — `exit`, `stdout` and
-`stderr` — for the two cases the shared contract runs. They were captured from the CLIs as they
-stood BEFORE #450 (the refactor that moved the report into `audit_common`), so the family's
-`test_the_recorded_clean_and_finding_output_is_unchanged` is a real before/after: same verdicts,
-same bytes, one protocol instead of seven. Six programmes are recorded, one directory each;
+`stderr` — for the two cases the shared contract runs. Eight programmes are recorded, one directory
+each, in two batches:
+
+- **six from before #450** (the refactor that moved the report into `outcome`): `ns`, `pv`, `pvc`,
+  `va`, `image`, `spegel`. Captured from the CLIs as they stood BEFORE that change, so the family's
+  `test_the_recorded_clean_and_finding_output_is_unchanged` is a real before/after there: same
+  verdicts, same bytes, one protocol instead of seven.
+- **two recorded at #44**: `dataset` and `sizing`. These have no before — they were the members the
+  harness could not reach, which is why neither had ever been compared against anything. `sizing`'s
+  `clean` document is also the record of a defect: it read `sizing-audit: sizing-audit: OK …` until
+  that change, and the golden is what now pins the prefix to one.
+
 `render-namespace-check`'s went with the member in #477 — its subject was a directory of renders,
 which the build-root renderer now judges as it produces them.
 
 The **empty-read** case is deliberately not recorded. #450 unified its six phrasings to the two
-family templates in `audit_common` (`refuse_empty`, `refuse_blank_derivation`), so those lines
+family templates in `outcome` (`refuse_empty`, `refuse_blank_derivation`), so those lines
 are the one place the output is allowed to differ; the shared contract still pins the exit code
 and the member-specific subject there.
 

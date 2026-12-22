@@ -108,7 +108,7 @@ class ParityTest(unittest.TestCase):
         self.assertEqual(list(yamlio.load_all("")), [])
 
     def test_a_stream_and_text_read_the_same_documents(self) -> None:
-        """Callers pass both (`audit_common` a handle, `lintrepo` a string)."""
+        """Callers pass both (`outcome` a handle, `lintrepo` a string)."""
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "one.yaml"
             path.write_text(SHAPES["block scalar"], encoding="utf-8")
@@ -116,7 +116,7 @@ class ParityTest(unittest.TestCase):
                 self.assertEqual(list(yamlio.load_all(handle)), list(yamlio.load_all(SHAPES["block scalar"])))
 
     def test_a_parse_error_is_the_yaml_error_the_callers_catch(self) -> None:
-        """`lintrepo` wraps it in `CannotRun`, `audit_common` in `AuditError` — same class.
+        """`lintrepo` wraps it in `CannotRun`, `outcome` in `CouldNotLook` — same class.
 
         `load_all` is LAZY, like `safe_load_all`: the error is raised while iterating, which is
         why the `list(...)` is load-bearing rather than decoration.

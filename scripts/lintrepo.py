@@ -12,7 +12,7 @@ THE GIT INDEX ITSELF IS NOT THE LINT'S (`scripts/reporead.py`, 2026-12-05). Four
 tools that are not the lint — the audit family's tracked-YAML walk, the build-root
 renderer, `ns-audit` and `pv-audit` — read the same index, and they used to import
 the reader from HERE: a module whose other half is the lint's scope and error type,
-so `audit_common` had to translate one exception across a boundary that should not
+so `outcome` had to translate one exception across a boundary that should not
 have existed. The reader (and `MANIFEST_ROOTS`, a repository fact rather than a lint
 one) lives in `reporead`; what is left here is the lint's own half — the scope below, the
 `Snapshot` built on the index, and the `CannotRun` vocabulary, which `git_ls_files` keeps by

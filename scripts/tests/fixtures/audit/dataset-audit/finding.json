@@ -1,0 +1,5 @@
+{
+  "exit": 1,
+  "stderr": "dataset-audit: 2 dataset(s) no PersistentVolume names and 0 VolumeSnapshotContent(s) name a dataset the appliance does not have:\n    nova/home-ops/nfs/snap30d/pvc-orphan-with-task\n      used=432.0GiB newest=auto-2026-12-05_03-20\n      task=41 (enabled) \u2014 delete this task FIRST; DeleteVolume never runs under Retain, so it outlives the dataset's owner otherwise\n    nova/k8s/pvc-orphan-bare\n      used=1.0KiB newest=none\n      task=none \u2014 nothing is snapshotting it any more\n\n  Retain is why these exist: the dataset outlives the object that named it, so none of\n  this is data loss \u2014 it is storage nothing in git or the cluster can see. Nothing here\n  is deleted automatically. Before deleting a dataset, record what it holds; then follow\n  docs/storage-snapshots.md \u203a \"Deleting a snap* PVC\": delete the snapshot task, then the\n  dataset, then any Released PV. A dataset someone chose to keep goes in KEEP above with\n  its reason, so a deliberate recovery point does not fail this audit forever (ADR-0013\n  left four such VolumeSnapshotContents behind). See ADR-0055 and #487.\n",
+  "stdout": ""
+}

@@ -29,7 +29,7 @@ from auditharness import (  # noqa: E402
     library,
     load_audit,
 )
-import audit_common  # noqa: E402
+import outcome  # noqa: E402
 
 # The mirror-era prefixes and the upstreams they stood in for, from the live #267
 # inventory — the mapping the pod fixture's clean case needs, because the capture
@@ -266,10 +266,10 @@ class ImageAuditInProcess(unittest.TestCase):
 
         assessed = img.judge(MEMBER.finding["pods"])
         self.assertTrue(assessed.findings)
-        self.assertIsInstance(img.judge([]), audit_common.Refusal)
+        self.assertIsInstance(img.judge([]), outcome.Refusal)
         self.assertIsInstance(
             img.judge([p for p in library("pods")["items"] if p["status"]["phase"] != "Running"]),
-            audit_common.Refusal,
+            outcome.Refusal,
         )
 
 
