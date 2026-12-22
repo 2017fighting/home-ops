@@ -99,7 +99,7 @@ spec:
   primaryUpdateStrategy: supervised
   # Digest-pinned, same image as `pg-cluster`: a tag is not an identity (ADR-0006's
   # amendment records the bookworm/noble and pg_upgrade invariants this keeps).
-  imageName: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:3ae1bbf4c8773c831772b1bb0417d85b2fdb47d8cd7776fbc14db664b14341f7"
+  imageName: "ghcr.io/cloudnative-pg/postgresql:18-standard-bookworm@sha256:eae88abddd945909bae3b056b1084cac76c6ac80595dd9a0eccc0f5942694e0c"
   # 999 is inherited from the retired self-build image and is IMMUTABLE on a live
   # Cluster. This migration is the one chance to reset it to the upstream default (26)
   # and it deliberately does not take it: the copy writes PGDATA through a new
