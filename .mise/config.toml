@@ -601,11 +601,13 @@ description = "Contract tests for lancache-zones (offline)"
 run = "uv run --quiet --locked scripts/tests/test_lancache_zones.py"
 
 [tasks."validate:test-audits"]
-# The eight member suites as ONE command, and the historic stage name. It is deliberately NOT a
-# stage of `validate:checks` — that list names the eight rows themselves, so each member's verdict
+# The family's floor and its eight member suites as ONE command, and the historic stage name. It is
+# deliberately NOT a stage of `validate:checks` — that list names each row itself, so every verdict
 # is attributed to its own suite; this row is the by-hand entry point (`mise run audit-test`) and
-# the name that predates the list (#335).
-description = "Every audit member's contract suite, in one command"
+# the name that predates the list (#335). Its `depends` grew at #44: the Source record, the tracked
+# manifest read and the PV shape are what a member's own suite now assumes, so a broken one should
+# fail here before a member's message does.
+description = "Every audit contract suite — the floor and the eight members — in one command"
 alias = "audit-test"
 depends = [
   "validate:test-outcome",
