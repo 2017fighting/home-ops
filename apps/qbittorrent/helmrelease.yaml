@@ -199,16 +199,24 @@ spec:
                   httpGet:
                     path: /
                     port: &webui 8082
-                  # 60 min window: 60 × 60s = 3600s (was 10 × 60s = 600s). Measured 2026-12-13:
-                  # under shared iSCSI pool contention (~2 MB/s serial reads across ~11.7k
-                  # session files), cold startup stretched from 96s to 103-114 min and the
-                  # post-startup WebUI event loop stalled >10s on `/config` I/O, triggering
-                  # four consecutive liveness kills (04:57/07:07/09:26/11:54 CST) that each
-                  # forced another ~105 min reload. Readiness (20s × 6) still pulls the pod
-                  # from endpoints while stalled without restarting the session load.
+                  # 3h window: 180 × 60s = 10800s (was 60 × 60s = 3600s, was 10 × 60s = 600s).
+                  # 2026-12-23: during a 25-35 MB/s download burst the WebUI stopped answering
+                  # from 04:08 to 05:07Z (~59 min) while the container stayed alive with 0
+                  # restarts. 60 × 60s would have fired at ~05:08Z, ~2 min after it recovered,
+                  # and a restart costs the ~6900-torrent fastresume recheck; 180 × 60s leaves
+                  # 3x that stall. Readiness (20s × 6) stays the early-warning signal and
+                  # startup (900 × 10s = 150m) covers slow boots.
+                  #
+                  # Why 60 was already bigger than 10 (measured 2026-12-13): under shared iSCSI
+                  # pool contention (~2 MB/s serial reads across ~11.7k session files), cold
+                  # startup stretched from 96s to 103-114 min and the post-startup WebUI event
+                  # loop stalled >10s on `/config` I/O, triggering four consecutive liveness
+                  # kills (04:57/07:07/09:26/11:54 CST) that each forced another ~105 min
+                  # reload. Readiness (20s × 6) still pulls the pod from endpoints while
+                  # stalled without restarting the session load.
                   periodSeconds: 60
                   timeoutSeconds: 10
-                  failureThreshold: 60
+                  failureThreshold: 180
               # Reports, does not route: `publishNotReadyAddresses` above keeps the endpoint
               # in place while this fails (#742), so its job is the `Ready` column and the
               # alert, not traffic.
