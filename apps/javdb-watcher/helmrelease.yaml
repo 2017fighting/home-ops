@@ -22,8 +22,8 @@
 #
 # SECRETS (javdb-watcher-secret.sops.yaml): JW_JAVDB_TOKEN (the JavDB App JWT,
 # single session — a replaced/expired token pauses both loops without exiting
-# until restart) and JW_QBT_PASSWORD. JW_MTEAM_API_KEY is absent on purpose:
-# JavDB magnets only, one warn at startup, jw_mteam_configured=0.
+# until restart), JW_QBT_PASSWORD, and JW_MTEAM_API_KEY (M-Team sourcing is on
+# since 2026-12-23; absent = one warn at startup, jw_mteam_configured=0).
 #
 # CONFIG: config.yaml comes from ConfigMap javdb-watcher-config; there is no
 # SIGHUP — a change rolls the pod, which reloader does on ConfigMap/Secret edits
@@ -83,7 +83,7 @@ spec:
                 value: "postgres://javdb-watcher:$(JW_DB_PASSWORD)@pg-rw.database.svc:5432/javdb-watcher"
             envFrom:
               - secretRef:
-                  name: javdb-watcher-secret # JW_JAVDB_TOKEN, JW_QBT_PASSWORD
+                  name: javdb-watcher-secret # JW_JAVDB_TOKEN, JW_QBT_PASSWORD, JW_MTEAM_API_KEY
             ports:
               - name: metrics
                 containerPort: 9108
