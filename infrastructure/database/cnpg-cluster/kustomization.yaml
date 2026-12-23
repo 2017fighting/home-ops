@@ -61,3 +61,8 @@ resources:
   # managed role, no role Secret — see the file's header for the import command and
   # for why `retain` is load-bearing.
   - pg-javdb.yaml
+  # javdb-watcher's OWN database (ADR-0098) — not the parked legacy `javdb` above,
+  # which it does not read. The usual four legs: Database CR + role Secret (mirrored
+  # into the app ns), managed role in cluster-pg.yaml, registry row deps.
+  - role-password-javdb-watcher.sops.yaml
+  - pg-javdb-watcher.yaml

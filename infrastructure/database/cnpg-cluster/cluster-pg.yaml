@@ -349,3 +349,11 @@ spec:
         login: true
         passwordSecret:
           name: agent-swarm-reader-role-password
+      # ADR-0098: javdb-watcher's own database — NOT the parked legacy `javdb`
+      # (ADR-0080, pg-javdb.yaml), which this app does not read. The Database CR
+      # creates `javdb-watcher`; this row is what makes its owner role exist (the
+      # CR fails with `role "javdb-watcher" does not exist` without it).
+      - name: javdb-watcher
+        login: true
+        passwordSecret:
+          name: javdb-watcher-role-password

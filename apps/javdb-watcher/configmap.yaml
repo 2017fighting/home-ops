@@ -1,0 +1,37 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/configmap-v1.json
+# javdb-watcher's config.yaml (spec §7 pins the schema; secrets NEVER live here —
+# the app refuses to start if config.yaml carries token/password/api_key/
+# database_url/dsn). Mounted whole at /etc/javdb-watcher (the `-config` default).
+# list_id mOKEkD is the operator's JavDB 「想看清单」 list (k4EVE4 in
+# config.example.yaml is a different, one-item list); subscriptions is empty on
+# purpose (adding an actress = one yaml row + restart, floor_date = that day).
+# qbt.url is the in-cluster WebUI; username lives here and the password is in
+# javdb-watcher-secret.sops.yaml (JW_QBT_PASSWORD).
+# mteam.enabled stays true while JW_MTEAM_API_KEY is absent: startup logs one
+# warn, jw_mteam_configured=0, and sourcing falls back to JavDB magnets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: javdb-watcher-config
+  namespace: javdb-watcher
+data:
+  config.yaml: |
+    javdb:
+      list_id: mOKEkD
+    subscriptions: []
+    qbt:
+      url: http://qbittorrent.qbittorrent.svc.cluster.local:8082
+      username: "zhao"
+      category: jav
+    mteam:
+      enabled: true
+    loop:
+      poll: 15m
+      subscription: 15m
+      max_per_round: 10
+    http:
+      metrics_listen: ":9108"
+    log:
+      level: info
+      format: json

@@ -1,0 +1,27 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmpodscrape_v1beta1.json
+# javdb-watcher's /metrics (spec §8: 13 jw_* families on :9108, no auth).
+#
+# `port: metrics` targets the NAMED containerPort in helmrelease.yaml. app-template
+# derives no container ports from a Service (and this app has none), so a bare
+# number finds no target and the failure is SILENT — the smtp-relay/cloudflared
+# precedent. VMPodScrape targets pods directly and vmagent has selectAllByDefault,
+# so this CR is picked up from its own namespace with no monitoring-side change.
+#
+# One replica, so nothing to aggregate; `instance`/`pod` labels churn on every
+# restart, which is why the rules in vmrule.yaml are written without them.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: javdb-watcher
+  namespace: javdb-watcher
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: javdb-watcher
+      app.kubernetes.io/instance: javdb-watcher
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
