@@ -4,8 +4,9 @@
 # the app refuses to start if config.yaml carries token/password/api_key/
 # database_url/dsn). Mounted whole at /etc/javdb-watcher (the `-config` default).
 # list_id mOKEkD is the operator's JavDB 「想看清单」 list (k4EVE4 in
-# config.example.yaml is a different, one-item list); subscriptions is empty on
-# purpose (adding an actress = one yaml row + restart, floor_date = that day).
+# config.example.yaml is a different, one-item list); subscriptions are the five
+# actresses added 2026-12-23 (id = JavDB actor id, note = 只给人看; floor_date is
+# set to the first-fetch day in Asia/Shanghai and only moves on re-add).
 # qbt.url is the in-cluster WebUI; username lives here and the password is in
 # javdb-watcher-secret.sops.yaml (JW_QBT_PASSWORD).
 # mteam.enabled stays true: JW_MTEAM_API_KEY is in the Secret since 2026-12-23,
@@ -20,7 +21,17 @@ data:
   config.yaml: |
     javdb:
       list_id: mOKEkD
-    subscriptions: []
+    subscriptions:
+      - id: NPD3
+        note: 七沢みあ
+      - id: neRNX
+        note: 瀬戸環奈
+      - id: 0RYXa
+        note: 輝星きら
+      - id: 5EkV6
+        note: 桜乃りの
+      - id: d45Q8
+        note: 泉ももか
     qbt:
       url: http://qbittorrent.qbittorrent.svc.cluster.local:8082
       username: "zhao"
