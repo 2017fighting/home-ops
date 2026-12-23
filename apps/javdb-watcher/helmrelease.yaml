@@ -34,6 +34,12 @@
 # Resources are unmeasured (mirrors egress-canary's class of small Go/Python
 # poller); `mise run sizing-audit` after a week replaces them.
 #
+# v0.1.2 is the first tag the cluster can start: v0.1.1 was refused at startup
+# because qBittorrent 5.2.0 answers a successful login with 204 No Content +
+# Set-Cookie where v0.1.1 demanded body "Ok." (and v0.1.0 sent /lists/simple
+# and /movies/{id} anonymously, both JWTVerificationError). Each fix shipped a
+# release before this pin moved; nothing else in the values changed.
+#
 # METRICS: the containerPort MUST be named `metrics` — VMPodScrape targets it by
 # name in vmpodscrape.yaml (a bare number finds no target, silently).
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -65,7 +71,7 @@ spec:
           app:
             image:
               repository: ghcr.io/2017fighting/javdb-watcher # upstream name, written verbatim (ADR-0026)
-              tag: "v0.1.1"
+              tag: "v0.1.2"
               pullPolicy: IfNotPresent
             env:
               - name: JW_DB_PASSWORD # ordered: defined before the DSN that references it
