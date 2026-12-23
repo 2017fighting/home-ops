@@ -24,7 +24,7 @@ data:
     qbt:
       url: http://qbittorrent.qbittorrent.svc.cluster.local:8082
       username: "zhao"
-      category: jav
+      category: av
     mteam:
       enabled: true
     loop:
