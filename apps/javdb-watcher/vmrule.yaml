@@ -1,0 +1,69 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/operator.victoriametrics.com/vmrule_v1beta1.json
+# The three alerts spec §8 pins for javdb-watcher — all warning, all routed by
+# the cluster's existing Alertmanager config:
+#
+#   JavdbWatcherPaused — terminal pause: a dependency that cannot heal by itself
+#     has stopped both loops (JavDB token kicked out = token_invalid, or the
+#     configured 想看 list disappeared upstream = list_gone). The process stays
+#     up and jw_paused{reason}=1; recovery is a config change + restart (spec §6.6),
+#     never a spontaneous heal. Without this alert a bad token looks exactly like
+#     "no new items today" (list reads are anonymous, /magnets is not).
+#
+#   JavdbWatcherAddFailing — the oldest version waiting to be added to qbt is over
+#     30 minutes old (2 × the 15m poll interval; spec §8's max(30m, 2×interval)).
+#     Transient failures back off up to 30m and retry forever, so the age says
+#     qbt has not accepted a torrent for half an hour.
+#
+#   JavdbWatcherLoopStalled — a loop has not had a successful round in 45 minutes
+#     (3 × the 15m interval; spec §8). The `unless on() (jw_paused > 0)` guard is
+#     load-bearing: a terminal pause stops both loops, so without it one paused
+#     incident would page twice — and note it must be `on()` because jw_paused
+#     carries `reason` while the loop metric carries `loop`, so a bare `and
+#     jw_paused == 0` matches nothing and would silence this alert forever.
+#
+# THE INTERVALS ARE COPIED LITERALS (spec §8 "两处一致"): PromQL cannot read
+# config.yaml's loop.poll/loop.subscription. Change the interval in the ConfigMap
+# and the numbers here together (15m → 1800 / 2700; startup first round runs
+# immediately, so a fresh pod is not quiet for long).
+#
+# NOT ALERTED, on purpose (spec §8): an item with no magnet (a metric exists to
+# read, and the list is the signal), M-Team falling back to JavDB magnets, and an
+# unreadable tag vocabulary (jw_screen_vocabulary_ok=0).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: javdb-watcher
+  namespace: javdb-watcher
+spec:
+  groups:
+    - name: javdb-watcher
+      rules:
+        - alert: JavdbWatcherPaused
+          expr: max by (reason) (jw_paused) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "javdb-watcher is terminally paused ({{ $labels.reason }})"
+            description: >-
+              javdb-watcher has entered terminal pause: both loops are stopped and the process stays up, with jw_paused{reason="{{ $labels.reason }}"} = 1. `token_invalid` means JavDB rejected JW_JAVDB_TOKEN (JWTVerificationError — the App JWT is single-session and was replaced or kicked out); `list_gone` means the configured javdb.list_id did not appear upstream for 3 consecutive rounds. Read the one error line with `kubectl -n javdb-watcher logs deploy/javdb-watcher -c app --tail=40`. Recovery is a config change plus a restart — update the token in apps/javdb-watcher/javdb-watcher-secret.sops.yaml (or restore the list) and let reloader roll the pod; the pause state is in memory only, never in the database.
+        - alert: JavdbWatcherAddFailing
+          expr: jw_add_pending_oldest_age_seconds > 1800
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "javdb-watcher cannot add a torrent to qBittorrent for 30m"
+            description: >-
+              The oldest pending version has been waiting to be handed to qBittorrent for over 30 minutes (jw_add_pending_oldest_age_seconds > 1800; transient failures back off to 30m and retry indefinitely — spec §6.4). Check `kubectl -n javdb-watcher logs deploy/javdb-watcher -c app --tail=60` for the `error` / `error_code` fields, then qbt itself: `kubectl -n qbittorrent get pods` and whether its WebUI answers. A permanent error (magnet gone upstream, qbt explicitly rejects) moves the version to state=failed rather than growing this gauge, so a growing age is qbt connectivity/auth or a bad JW_QBT_PASSWORD, not a dead magnet.
+        - alert: JavdbWatcherLoopStalled
+          expr: >-
+            (time() - jw_loop_last_success_timestamp_seconds > 2700) unless on() (jw_paused > 0)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "javdb-watcher loop {{ $labels.loop }} has not succeeded for 45m"
+            description: >-
+              The {{ $labels.loop }} loop has had no successful round in over 45 minutes (3 × the 15m interval, spec §8). This is the transient-stall alert — Postgres unreachable, qbt login failing, or a whole round of details failing; it excludes jw_paused so a terminal pause pages once under JavdbWatcherPaused. Read `kubectl -n javdb-watcher logs deploy/javdb-watcher -c app --tail=60` for the per-round summary and the `jw_upstream_requests_total` labels, and `kubectl -n database get cluster pg` for the database's health.

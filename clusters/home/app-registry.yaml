@@ -189,6 +189,16 @@ spec:
         - name: infra-database-cluster
         - name: reflector
         - name: edge
+    - name: javdb-watcher
+      path: apps/javdb-watcher
+      # No `edge:` — no HTTPRoute: the only listener is /metrics on 9108 (spec §9).
+      # deps: the DB pair is check 3's (own database `javdb-watcher`, ADR-0098);
+      # qbittorrent because startup self-checks the WebUI login and every handoff
+      # calls it, so the app must not apply before qbt is Ready.
+      deps:
+        - name: infra-database-cluster
+        - name: reflector
+        - name: qbittorrent
     - name: jellyfin
       path: apps/jellyfin
       edge: native

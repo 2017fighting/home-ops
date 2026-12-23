@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/database_v1.json
+# javdb-watcher's state (spec §4: task, version, subscription, subscription_skip —
+# all four created by the app's embedded goose migration 00001 on first start).
+#
+# ITS OWN DATABASE, NOT THE PARKED `javdb` (ADR-0098). pg-javdb.yaml holds the old
+# cluster's 21 scraped-metadata tables, parked under ADR-0080 with no consumer;
+# javdb-watcher does not read them — its schema is a fresh, app-owned migration
+# chain, and a runner's schema does not share a database with 21 foreign tables.
+# So javdb stays in NON_APP_DB_STEMS (scripts/dbsetsmodel.py) untouched, and this
+# app takes the usual four legs: this Database CR, role-password-javdb-watcher
+# .sops.yaml, the `javdb-watcher` managed role in cluster-pg.yaml, and the App
+# Registry row declaring infra-database-cluster + reflector.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg-javdb-watcher
+  namespace: database
+spec:
+  name: "javdb-watcher"
+  owner: "javdb-watcher"
+  cluster:
+    name: pg
+  databaseReclaimPolicy: delete

@@ -1,0 +1,135 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# javdb-watcher — turns JavDB 「想看」 list items and actress subscriptions into
+# torrents already downloading in qBittorrent (github.com/2017fighting/javdb-watcher,
+# docs/spec.md is the v1 spec). It stops at the handoff: qbt downloads into
+# incomplete/, moves to completed/ on finish, and mdc-ng watches
+# /media/downloads/completed/av — this app never touches files, mounts no media
+# volume and carries no PVC.
+#
+# NO HTTP SURFACE: the only listener is /metrics on 9108 (no HTTPRoute, no Service,
+# no edge field on the registry row). Probes are tcpSocket because the app serves
+# no /healthz (spec §8) — the startup probe's budget covers the startup self-check
+# (JavDB token + list probe, up to 60s of Postgres retries, qbt login) before the
+# listener binds; any failed check exits 1 with one structured error per bad field.
+#
+# SINGLE REPLICA, RECREATE: the loops assume one process (no advisory lock, spec §2).
+#
+# STATE: Postgres only — cnpg Database `javdb-watcher` (ADR-0098: its own database;
+# the parked legacy `javdb` of ADR-0080 is untouched). The DSN is composed from
+# the reflector mirror of `javdb-watcher-role-password` (Role-Password Mirror), so
+# the cnpg password never lands in an app-local SOPS file.
+#
+# SECRETS (javdb-watcher-secret.sops.yaml): JW_JAVDB_TOKEN (the JavDB App JWT,
+# single session — a replaced/expired token pauses both loops without exiting
+# until restart) and JW_QBT_PASSWORD. JW_MTEAM_API_KEY is absent on purpose:
+# JavDB magnets only, one warn at startup, jw_mteam_configured=0.
+#
+# CONFIG: config.yaml comes from ConfigMap javdb-watcher-config; there is no
+# SIGHUP — a change rolls the pod, which reloader does on ConfigMap/Secret edits
+# (spec §2: no hot reload).
+#
+# HARDENING: the image is alpine, non-root uid/gid 65532, and the process writes
+# no file, so readOnlyRootFilesystem holds (spec §9: never touches files).
+# Resources are unmeasured (mirrors egress-canary's class of small Go/Python
+# poller); `mise run sizing-audit` after a week replaces them.
+#
+# METRICS: the containerPort MUST be named `metrics` — VMPodScrape targets it by
+# name in vmpodscrape.yaml (a bare number finds no target, silently).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: javdb-watcher
+  namespace: javdb-watcher
+spec:
+  releaseName: javdb-watcher
+  interval: 30m
+  targetNamespace: javdb-watcher
+  chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
+    kind: OCIRepository
+    name: app-template
+    namespace: flux-system
+  values:
+    defaultPodOptions:
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+    controllers:
+      main:
+        replicas: 1
+        strategy: Recreate
+        annotations:
+          reloader.stakater.com/auto: "true" # rolling-restart on config/secret change
+        containers:
+          app:
+            image:
+              repository: ghcr.io/2017fighting/javdb-watcher # upstream name, written verbatim (ADR-0026)
+              tag: "v0.1.1"
+              pullPolicy: IfNotPresent
+            env:
+              - name: JW_DB_PASSWORD # ordered: defined before the DSN that references it
+                valueFrom:
+                  secretKeyRef:
+                    name: javdb-watcher-role-password # reflector mirror of the database-ns source
+                    key: password
+              - name: JW_DATABASE_URL # kubelet expands $(JW_DB_PASSWORD) from the earlier env entry
+                value: "postgres://javdb-watcher:$(JW_DB_PASSWORD)@pg-rw.database.svc:5432/javdb-watcher"
+            envFrom:
+              - secretRef:
+                  name: javdb-watcher-secret # JW_JAVDB_TOKEN, JW_QBT_PASSWORD
+            ports:
+              - name: metrics
+                containerPort: 9108
+                protocol: TCP
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: &port 9108
+                  periodSeconds: 30
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  periodSeconds: 10
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: *port
+                  # 150s: the startup self-check's Postgres retry budget is ~60s and a
+                  # bad token/list/qbt exits 1 instead of waiting, so this bounds only
+                  # the healthy slow path (step probe, 2.5x margin).
+                  periodSeconds: 5
+                  failureThreshold: 30
+    persistence:
+      config:
+        # The ConfigMap's data key `config.yaml` lands at /etc/javdb-watcher/config.yaml,
+        # the binary's -config default (the image creates /etc/javdb-watcher for it).
+        type: configMap
+        name: javdb-watcher-config
+        defaultMode: 0444
+        globalMounts:
+          - path: /etc/javdb-watcher
+            readOnly: true
