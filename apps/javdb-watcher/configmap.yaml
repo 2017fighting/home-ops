@@ -8,8 +8,9 @@
 # purpose (adding an actress = one yaml row + restart, floor_date = that day).
 # qbt.url is the in-cluster WebUI; username lives here and the password is in
 # javdb-watcher-secret.sops.yaml (JW_QBT_PASSWORD).
-# mteam.enabled stays true while JW_MTEAM_API_KEY is absent: startup logs one
-# warn, jw_mteam_configured=0, and sourcing falls back to JavDB magnets.
+# mteam.enabled stays true: JW_MTEAM_API_KEY is in the Secret since 2026-12-23,
+# so M-Team sourcing is live. Without that key startup logs one warn,
+# jw_mteam_configured=0, and sourcing falls back to JavDB magnets.
 apiVersion: v1
 kind: ConfigMap
 metadata:
