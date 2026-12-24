@@ -1,7 +1,10 @@
 # magpie upgrades without an outage: an RWX volume, the rolling handover, and a probe before the promise
 
 Status: Accepted (2026-11-26). Supersedes **ADR-0040** D3 (the `Recreate`-plus-drain shape, on the
-premise that upstream's zero-drop rollout could not be expressed here). Relates to **ADR-0040** (the
+premise that upstream's zero-drop rollout could not be expressed here). **Amended 2026-12-24:
+[ADR-0099](0099-magpie-block-volume-keeps-the-rolling-handover.md) supersedes D1's ReadWriteMany
+premise and D6's no-affinity rule** — the claim is ReadWriteOnce on `truenas-iscsi-snap30d` and the
+two-pod overlap is pinned to one node by a required `podAffinity`. D2, D3 and the drain pair stand. Relates to **ADR-0040** (the
 app, its `native` gate and its digest pin), **#217** (scheduling is resource limits alone — this
 decision keeps it intact), **ADR-0001** (the cost of a dynamic-PV path in git, which is why D4 copies
 instead), **ADR-0026** (the pin names bytes, not versions).

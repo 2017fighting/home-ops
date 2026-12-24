@@ -1,6 +1,9 @@
 # Three apps are excluded from the GPU node: an exclusion is not a selector
 
-Status: Accepted (2026-12-20). It amends the scheduling rule #217 left behind (CONTEXT.md
+Status: Accepted (2026-12-20). **Amended 2026-12-24: magpie also carries the same-node `podAffinity`
+of [ADR-0099](0099-magpie-block-volume-keeps-the-rolling-handover.md)** — the one named exception
+beside the GPU exclusion, checked by `SAME_NODE_ROLLOUT_AFFINITY` in `scripts/checks/registration.py`;
+everything below still holds for outline and qbittorrent and for any other affinity shape. It amends the scheduling rule #217 left behind (CONTEXT.md
 "Retired: Workload Profile", which says scheduling is `resource limits` and nothing else) for
 one shape only: an app may say **not the GPU node**, and still nothing may say *this* node.
 The exception is declared in `scripts/checks/registration.py` as `NON_GPU_NODE_AFFINITY` and
