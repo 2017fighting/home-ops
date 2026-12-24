@@ -27,32 +27,46 @@
 # `pg-bifrost` apparatus goes away with bifrost.
 #
 # `/config` IS THE APP. It holds the only copy of every provider key and
-# subscription sign-in, so it is a hand-written `ReadWriteMany` claim of its own
-# (`config-pvc.yaml`, ADR-0046) and losing it means re-doing the deployment.
+# subscription sign-in, so it is a hand-written claim of its own
+# (`magpie-state-block-pvc.yaml`, ADR-0099) and losing it means re-doing the deployment.
+# It is ReadWriteOnce on `truenas-iscsi-snap30d`, a BLOCK tier, because since v0.1.7000
+# magpie warns that its SQLite databases under /config/magpie (`artifacts/data.db`) and
+# /config/cache/magpie (`said-v3.db`) are on a network filesystem: SQLite cannot rely on
+# NFS's locks (upstream commit 695e4d6; upstream asks for a local disk or a
+# ReadWriteOnce volume). ADR-0075's boundary and ADR-0099 say the same for this repo.
+#
 # `fsGroup: 65532` matches the image's nonroot user (upstream: a bind mount has
 # to be writable by uid 65532; in k8s `fsGroup` is how that is said);
-# `OnRootMismatch` keeps the kubelet from recursively chowning the NFS volume on
+# `OnRootMismatch` keeps the kubelet from recursively chowning the volume on
 # every start.
 #
 # `strategy: RollingUpdate`, so an upgrade is a handover and not an outage
-# (ADR-0046 D2): the new pod comes up on the same RWX claim, goes Ready, the
+# (ADR-0046 D2): the new pod comes up on the same claim, goes Ready, the
 # Service sends it requests, and only then does the old one drain and leave.
-# Upstream's zero-drop template asks for `maxSurge: 1` / `maxUnavailable: 0` —
-# plus a `podAffinity` that only an RWO volume needs; on this RWX claim it says
-# to leave that one out. The affinity this pod does carry is a PLACEMENT rule,
-# not a volume rule: it excludes the GPU node (ADR-0094), because cp-1 also
-# hosts the only kube-apiserver a transcription Job has starved. The chart
-# takes the surge knobs (`rollingUpdate.maxSurge`/`maxUnavailable`, chart
-# 5.3.0), so they are written out rather than left to the 25%/25% default's
-# arithmetic — the two agree for a single replica, and the written pair cannot
-# drift with a replica count.
+# Upstream's zero-drop template asks for `maxSurge: 1` / `maxUnavailable: 0`
+# plus a required `podAffinity` that only a ReadWriteOnce volume needs; ADR-0099
+# keeps that template on this block claim. ReadWriteOnce is node-scoped, so the
+# new pod is pinned to the old pod's node (`kubernetes.io/hostname` on the app's
+# own `app.kubernetes.io/name: magpie` label), where kubelet mounts the one
+# ext4 filesystem into both pods — no detach/attach, and the two pods' SQLite
+# and `flock` locks are local kernel locks rather than NFS's. That `podAffinity`
+# is the ONE scheduling exception `SAME_NODE_ROLLOUT_AFFINITY` names
+# (`scripts/checks/registration.py`, ADR-0099); the nodeAffinity beside it stays a
+# PLACEMENT rule, excluding the GPU node (ADR-0094) because cp-1 also hosts the
+# only kube-apiserver a transcription Job has starved. The chart takes the surge
+# knobs (`rollingUpdate.maxSurge`/`maxUnavailable`, chart 5.3.0), so they are
+# written out rather than left to the 25%/25% default's arithmetic — the two
+# agree for a single replica, and the written pair cannot drift with a replica
+# count.
 #
 # The handover rests on working `flock` between the two pods
 # (`gateway.serving.lock`): `internal/gateway/serving.go` reads a file system
 # that cannot lock as *"no other magpie"* and would let both renew single-use
-# refresh tokens. That was measured on this storage class before the change —
-# two pods on two nodes, 634 attempts, 66% refused by the server-side lock, no
-# double hold (#384).
+# refresh tokens. That was measured on NFS before the move (two pods on two
+# nodes, 634 attempts, 66% refused by the server-side lock, no double hold,
+# #384); on the block claim the same file is on ext4 and both pods are on one
+# node, so the lock is a local kernel lock — the precondition is stronger than
+# the one that was measured.
 #
 # THE DRAIN PAIR: `MAGPIE_DRAIN=300` is how long an in-flight stream (an agent's
 # turn) may still finish, and `terminationGracePeriodSeconds: 310` is that plus
@@ -84,7 +98,7 @@ metadata:
 spec:
   releaseName: magpie # sole service is named magpie (HTTPRoute backendRef)
   interval: 30m
-  timeout: 15m # first boot creates the /config tree on a fresh NFS volume
+  timeout: 15m # first boot creates the /config tree on a fresh block volume
   targetNamespace: magpie
   chartRef: # the ONE fleet-wide source; version pinned in infrastructure/sources/app-template.yaml
     kind: OCIRepository
@@ -103,6 +117,12 @@ spec:
                     operator: NotIn
                     values:
                       - "true"
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: magpie
+              topologyKey: kubernetes.io/hostname
       securityContext:
         fsGroup: 65532 # the image's nonroot uid/gid
         fsGroupChangePolicy: OnRootMismatch
@@ -204,6 +224,6 @@ spec:
     persistence:
       config:
         type: persistentVolumeClaim
-        existingClaim: magpie-state # apps/magpie/magpie-state-pvc.yaml — RWX, ADR-0046
+        existingClaim: magpie-state-block # apps/magpie/magpie-state-block-pvc.yaml — RWO block, ADR-0099
         globalMounts:
           - path: /config
