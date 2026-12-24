@@ -115,8 +115,28 @@ is the pin) is untouched for every other app.
 task id 71, `30DAY` at 03:20 — verified on the appliance before any data moved). A `pvc-mover` pod
 mounted both claims: the first `rsync -aHA --numeric-ids --delete` pass ran while magpie kept
 serving (4m13s), then `kubectl -n magpie scale deploy/magpie --replicas=0` for the delta pass
-(15986 files / 1.19 GB on both sides, `sha256sum` manifests identical line for line). The mover
-was deleted and PR 2 switches the HelmRelease to `existingClaim: magpie-state-block` and adds the
-`podAffinity` + `SAME_NODE_ROLLOUT_AFFINITY` lint exception. After the merge the new pod must come
-up on the same node, print no NFS warning, and show providers/sign-ins intact; then the old
-`magpie-state` claim/PV/dataset is deleted (`Retain` patched to `Delete` first, as in ADR-0046).
+(15986 files / 1.19 GB on both sides, `sha256sum` manifests identical line for line).
+
+**One finding the copy carried over.** On the NFS export the files show `root:65532` mode 0600 —
+the export's `mapAll` runs the server's permission check as root, so uid 65532 could read them
+over NFS. On the block device the kernel checks the real owner, so the first pod on
+`magpie-state-block` got `permission denied` on `providers.json`, `logins.json`, `settings.json`
+(and said so in its log, no NFS warning). `kubectl -n magpie scale deploy/magpie --replicas=0`, a
+root pod on the claim (`chown -R 65532:65532 /new`), then back to 1: every file now `65532:65532`,
+no permission-denied lines, `magpie healthcheck` exit 0, providers/sign-ins intact. The lesson for
+the next NFS→block copy here: `--numeric-ids` faithfully copies the NFS owner, and that owner is
+an export artifact, not the uid the app runs as.
+
+**The handover, measured on the block claim.** `kubectl -n magpie rollout restart deploy/magpie`:
+the new pod stayed `Pending` on `home-cp-2` (the old pod's node, `podAffinity`), started, went
+Ready, the old pod drained and left — two pods on one node over the one zvol, the log showing
+`another magpie serves from /config/magpie` and then `the other magpie on /config/magpie let go`
+14s later. No NFS warning line, zero `permission denied`.
+
+**Old claim cleanup (one leftover).** Flux pruned the `magpie-state` PVC; its PV went `Released`
+and was patched `Retain` → `Delete`. The CSI driver removed the NFS share, but `DeleteVolume`
+fails `EBUSY` on the dataset (`zfs destroy -f -r` cannot unmount it): the appliance's
+`nfs.get_nfs4_clients` still lists an open state `magpie/log-v1.bin` for `home-cp-2`, while no
+node mounts the dataset (`/proc/mounts`) and no process holds the file. The external-provisioner
+keeps retrying; the 788 MiB dataset (and the Released PV object) clears once that stale client
+state is released — a node reboot or nfsd restart — and `pv-audit` reports the PV until then.
