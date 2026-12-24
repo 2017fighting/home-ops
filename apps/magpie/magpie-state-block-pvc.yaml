@@ -1,0 +1,35 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# magpie's `/config` moves to a BLOCK tier (ADR-0099). Since v0.1.7000 magpie warns when
+# `/config/magpie` or `/config/cache/magpie` is on a network filesystem: the SQLite
+# databases it keeps there (`artifacts/data.db`, `cache/magpie/said-v3.db`) are not safe
+# against NFS's locks. Upstream's answer is a local disk or a ReadWriteOnce block volume.
+#
+# `truenas-iscsi-snap30d` (ADR-0055): irreplaceable and small — `/config` is the
+# deployment (every provider key and sign-in), measured 760 MiB / 15,969 files on
+# 2026-12-24 — and 30 days is the window a mistake found a fortnight later recovers from.
+#
+# ReadWriteOnce is the tier's own constraint (ADR-0075). ADR-0046's rolling handover
+# survives it through the same-node `podAffinity` in the HelmRelease (ADR-0099): both
+# pods sit on one node, share one ext4 mount of this block device, and SQLite's POSIX
+# locks and `flock` are local kernel locks again instead of NFS's server-side ones.
+#
+# A NEW NAME, not an edit: `storageClassName` and `accessModes` are immutable, so a
+# protocol move is always a new claim (docs/storage-snapshots.md › "Migrate one PVC onto
+# a tier"). `magpie-state` (RWX, `truenas-nfs-snap30d`) stays until the copy into this
+# one is verified and a pod is serving from it, then it is deleted.
+#
+# 20Gi — the old claim's size, and headroom for `/config/magpie/runtimes`. A zvol is
+# FULLY RESERVED at creation (ADR-0075), so this holds ~24 GiB of pool space from today.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: magpie-state-block
+  namespace: magpie
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: truenas-iscsi-snap30d
