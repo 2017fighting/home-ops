@@ -185,11 +185,13 @@ spec:
                 memory: 992Mi # steady ~260M. KEPT at 992Mi although 7d p99 says 837Mi
                 # (× 1.15 = 963Mi): that p99 is one pod's GPU-form model load on 11-14
                 # (836Mi held for ~30 min, GPU limit present the whole time), not a leak
-                # — and 29Mi above the rule is not worth rolling the pod. Limit stays 4Gi
-                # for model-load peaks; was 2560Mi (over-reserved on the GPU node).
+                # — and 29Mi above the rule is not worth rolling the pod. Limit 6Gi for
+                # model-load peaks; was 4Gi (2560Mi before that, over-reserved on the GPU
+                # node). 2026-12-24 19:05 CST: 4Gi OOMKilled the pod while OCR, face and
+                # CLIP models loaded concurrently (immich-main queued three job classes).
               limits:
                 nvidia.com/gpu: 1 # CUDA 12; time-sliced x4 by gpu-operator
-                memory: 4Gi
+                memory: 6Gi
     service:
       main:
         controller: main
