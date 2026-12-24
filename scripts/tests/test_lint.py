@@ -2159,6 +2159,20 @@ class LintCheckTest(FixtureTree):
         checks.registration.NON_GPU_NODE_AFFINITY[app] = "ADR-0094"
         self.addCleanup(checks.registration.NON_GPU_NODE_AFFINITY.pop, app)
 
+    SAME_NODE_POD_AFFINITY = (
+        "        podAffinity:\n"
+        "          requiredDuringSchedulingIgnoredDuringExecution:\n"
+        "            - labelSelector:\n"
+        "                matchLabels:\n"
+        "                  app.kubernetes.io/name: spine\n"
+        "              topologyKey: kubernetes.io/hostname\n"
+    )
+
+    def same_node(self, app: str) -> None:
+        """Admit a fixture app to SAME_NODE_ROLLOUT_AFFINITY for one case, and take it back out."""
+        checks.registration.SAME_NODE_ROLLOUT_AFFINITY[app] = "ADR-0099"
+        self.addCleanup(checks.registration.SAME_NODE_ROLLOUT_AFFINITY.pop, app)
+
     def test_the_gpu_exclusion_is_what_a_listed_app_may_write(self):
         """The exception is the exclusion and nothing else: a listed app with it is green."""
         self.listed("spine")
@@ -2191,6 +2205,70 @@ class LintCheckTest(FixtureTree):
         """The named set is the name: the same file on an unlisted app is still a finding."""
         self.patch("apps/spine/helmrelease.yaml", "  values:\n", self.GPU_EXCLUSION)
         self.assert_only("scheduling")
+
+    # -- the same-node podAffinity (ADR-0099): the one addition to the GPU exclusion, and
+    # only for an app in SAME_NODE_ROLLOUT_AFFINITY, in one exact shape.
+
+    def test_a_same_node_app_may_write_the_pod_affinity_beside_the_exclusion(self):
+        """A named app with both the exclusion and the exact podAffinity is green."""
+        self.listed("spine")
+        self.same_node("spine")
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            self.GPU_EXCLUSION + self.SAME_NODE_POD_AFFINITY,
+        )
+        self.assertEqual([], self.messages())
+
+    def test_a_listed_app_not_in_the_same_node_set_may_not_write_the_pod_affinity(self):
+        """The GPU exclusion alone does not admit a podAffinity."""
+        self.listed("spine")
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            self.GPU_EXCLUSION + self.SAME_NODE_POD_AFFINITY,
+        )
+        self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("may carry a podAffinity only for SAME_NODE_ROLLOUT_AFFINITY", msg)
+
+    def test_the_pod_affinity_must_be_the_exact_self_colocation(self):
+        """One operator changed: the podAffinity is no longer the same-node template."""
+        self.listed("spine")
+        self.same_node("spine")
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            self.GPU_EXCLUSION
+            + self.SAME_NODE_POD_AFFINITY.replace("topologyKey: kubernetes.io/hostname", "topologyKey: topology.kubernetes.io/zone"),
+        )
+        self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("may carry a podAffinity only for SAME_NODE_ROLLOUT_AFFINITY", msg)
+
+    def test_the_pod_affinity_still_needs_the_gpu_exclusion(self):
+        """A same-node app without the gpu exclusion is not the shape either."""
+        self.listed("spine")
+        self.same_node("spine")
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            "  values:\n    defaultPodOptions:\n      affinity:\n" + self.SAME_NODE_POD_AFFINITY,
+        )
+        self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("must be exactly the `gpu NotIn true` node exclusion", msg)
+
+    def test_an_unlisted_app_may_not_write_the_pod_affinity(self):
+        """Not in either named set: still #217's hand-rolled scheduling finding."""
+        self.patch(
+            "apps/spine/helmrelease.yaml",
+            "  values:\n",
+            self.GPU_EXCLUSION + self.SAME_NODE_POD_AFFINITY,
+        )
+        self.assert_only("scheduling")
+        (msg,) = self.messages()
+        self.assertIn("hand-rolled defaultPodOptions.affinity", msg)
 
     def test_route_hand_writing_parent_refs(self):
         self.patch(

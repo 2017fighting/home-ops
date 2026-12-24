@@ -110,5 +110,13 @@ is the pin) is untouched for every other app.
 
 ## Ran
 
-_Pending the cutover._ (PR 1 declares the claim; the copy, verification and PR 2 are recorded
-here as they run.)
+**2026-12-24.** PR 1 (`#62`) declared `magpie-state-block`; Flux created it (PV
+`pvc-0ec76a6f-b653-4624-a103-809b7b22ab03`, `nova/home-ops/iscsi/snap30d/pvc-0ec76a6f-…`, snapshot
+task id 71, `30DAY` at 03:20 — verified on the appliance before any data moved). A `pvc-mover` pod
+mounted both claims: the first `rsync -aHA --numeric-ids --delete` pass ran while magpie kept
+serving (4m13s), then `kubectl -n magpie scale deploy/magpie --replicas=0` for the delta pass
+(15986 files / 1.19 GB on both sides, `sha256sum` manifests identical line for line). The mover
+was deleted and PR 2 switches the HelmRelease to `existingClaim: magpie-state-block` and adds the
+`podAffinity` + `SAME_NODE_ROLLOUT_AFFINITY` lint exception. After the merge the new pod must come
+up on the same node, print no NFS warning, and show providers/sign-ins intact; then the old
+`magpie-state` claim/PV/dataset is deleted (`Retain` patched to `Delete` first, as in ADR-0046).

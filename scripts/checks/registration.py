@@ -46,18 +46,32 @@ FOREIGN_CHARTS: dict[str, str] = {
 # cannot state — nothing on cp-1 is scarce to qbittorrent, and cp-1 is also an untainted
 # control-plane node whose kube-apiserver a 3.1 GiB transcription Job starved on 2026-12-20. So
 # these apps say "not the GPU node" and nothing else. NAMED (only a listed app) and CHECKED (the
-# affinity must be exactly that exclusion), like FOREIGN_CHARTS above: no other scheduling field
-# can ride along, and no app is excepted by accident.
+# affinity must be exactly that exclusion, plus — for the same-node set below — the podAffinity of
+# ADR-0099), like FOREIGN_CHARTS above: no other scheduling field can ride along, and no app is
+# excepted by accident.
 NON_GPU_NODE_AFFINITY: dict[str, str] = {
     "magpie": "ADR-0094",
     "outline": "ADR-0094",
     "qbittorrent": "ADR-0094",
 }
 
+# -------------------------------------------- the same-node podAffinity (ADR-0099)
+# A ReadWriteOnce volume can be mounted by two pods only on one node, so a rolling update on it
+# needs the new pod next to the old one. Upstream's own RWO template says so and magpie's block
+# /config keeps the rolling handover that way (ADR-0099). NAMED like the two sets above, and
+# CHECKED: the podAffinity must be one required term matching the app's own
+# `app.kubernetes.io/name` label on `kubernetes.io/hostname`, beside the exact GPU exclusion.
+# It buys nothing without the exclusion: only a listed NON_GPU_NODE_AFFINITY app may write this.
+SAME_NODE_ROLLOUT_AFFINITY: dict[str, str] = {
+    "magpie": "ADR-0099",
+}
+
 
 def gpu_node_exclusion(affinity: object) -> bool:
-    """True when `affinity` is exactly the required `gpu NotIn true` node affinity (ADR-0094)."""
-    if not isinstance(affinity, dict) or list(affinity) != ["nodeAffinity"]:
+    """True when the affinity's `nodeAffinity` is exactly the required `gpu NotIn true` exclusion (ADR-0094)."""
+    if not isinstance(affinity, dict) or "nodeAffinity" not in affinity:
+        return False
+    if set(affinity) - {"nodeAffinity", "podAffinity"}:
         return False
     node_affinity = affinity["nodeAffinity"]
     required_field = "requiredDuringSchedulingIgnoredDuringExecution"
@@ -81,6 +95,27 @@ def gpu_node_exclusion(affinity: object) -> bool:
         and expression["operator"] == "NotIn"
         and expression["values"] == ["true"]
     )
+
+
+def same_node_pod_affinity(affinity: object, app: str) -> bool:
+    """True when `podAffinity` is exactly one required self-colocation on `kubernetes.io/hostname` (ADR-0099)."""
+    if not isinstance(affinity, dict) or "podAffinity" not in affinity:
+        return False
+    pod_affinity = affinity["podAffinity"]
+    if not isinstance(pod_affinity, dict) or list(pod_affinity) != [
+        "requiredDuringSchedulingIgnoredDuringExecution"
+    ]:
+        return False
+    terms = pod_affinity["requiredDuringSchedulingIgnoredDuringExecution"]
+    if not isinstance(terms, list) or len(terms) != 1 or not isinstance(terms[0], dict):
+        return False
+    term = terms[0]
+    if sorted(term) != ["labelSelector", "topologyKey"] or term["topologyKey"] != "kubernetes.io/hostname":
+        return False
+    selector = term["labelSelector"]
+    if not isinstance(selector, dict) or list(selector) != ["matchLabels"]:
+        return False
+    return selector["matchLabels"] == {"app.kubernetes.io/name": app}
 
 
 # ---------------------------------------------------------------- 1. registry
@@ -401,6 +436,7 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                         )
                     )
             if isinstance(dpo, dict) and "affinity" in dpo:
+                affinity = dpo["affinity"]
                 if name not in NON_GPU_NODE_AFFINITY:
                     out.append(
                         _find(
@@ -410,7 +446,7 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                             f"or tolerations (#217)",
                         )
                     )
-                elif not gpu_node_exclusion(dpo["affinity"]):
+                elif not gpu_node_exclusion(affinity):
                     out.append(
                         _find(
                             "scheduling",
@@ -418,6 +454,19 @@ def app_rules(snap: Snapshot) -> list[Finding]:
                             f"`gpu NotIn true` node exclusion NON_GPU_NODE_AFFINITY admits "
                             f"({NON_GPU_NODE_AFFINITY[name]}) — a listed app may write no other "
                             f"scheduling field (#217)",
+                        )
+                    )
+                elif isinstance(affinity, dict) and "podAffinity" in affinity and not (
+                    name in SAME_NODE_ROLLOUT_AFFINITY and same_node_pod_affinity(affinity, name)
+                ):
+                    out.append(
+                        _find(
+                            "scheduling",
+                            f"apps/{name}/{base}: defaultPodOptions.affinity may carry a podAffinity "
+                            f"only for SAME_NODE_ROLLOUT_AFFINITY and only as one required term "
+                            f"matching app.kubernetes.io/name={name} on kubernetes.io/hostname "
+                            f"({SAME_NODE_ROLLOUT_AFFINITY.get(name, 'not a listed app')}; ADR-0099) — "
+                            f"a listed app may write no other scheduling field (#217)",
                         )
                     )
 
