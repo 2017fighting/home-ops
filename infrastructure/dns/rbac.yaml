@@ -27,7 +27,7 @@ rules:
       - list
       - watch
   # Service lookups: `name.namespace` form + coredns.io/hostname annotations
-  # (syncthing-p2p.${cluster_domain}). namespaces needed for informer mapping.
+  # (logs.${cluster_domain}). namespaces needed for informer mapping.
   - apiGroups:
       - ""
     resources:

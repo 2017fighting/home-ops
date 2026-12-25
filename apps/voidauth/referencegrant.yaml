@@ -32,9 +32,6 @@ spec:
     - group: gateway.envoyproxy.io
       kind: SecurityPolicy
       namespace: qbittorrent
-    - group: gateway.envoyproxy.io
-      kind: SecurityPolicy
-      namespace: syncthing
   to:
     - group: ""
       kind: Service

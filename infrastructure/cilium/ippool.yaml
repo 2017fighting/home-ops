@@ -16,8 +16,8 @@
 # silence, which is the exact failure the ADR was written about.
 #   .64  Edge VIP     envoy-edge          pinned; the only answer an HTTP name gets
 #   .65            free                was gitea-ssh, retired 2026-11 (ADR-0036)
-#   .66  Service VIP  syncthing-p2p       L4 name syncthing-p2p.${cluster_domain}
-#                                         tailnet-only: no public port since ADR-0019
+#   .66            free                was syncthing-p2p, retired 2026-12 (the app left;
+#                                         its claims stay, no Service does)
 #   .67  Service VIP  lancache            the templated lancache zone (Steam only), no name
 #   .68  Service VIP  dns                 Cluster DNS itself
 #   .69  Service VIP  vector-aggregator   the Log Intake (ADR-0018): router syslog
@@ -49,12 +49,6 @@ metadata:
         owner: envoy-edge
         note: pinned; the only answer an HTTP name gets
         pinned_in: infrastructure/edge/envoyproxy.yaml
-        consumers: []
-      - address: 192.168.9.66
-        kind: Service VIP
-        owner: syncthing-p2p
-        note: L4 name syncthing-p2p.${cluster_domain}; tailnet-only, no public endpoint (ADR-0019)
-        pinned_in: apps/syncthing/helmrelease.yaml
         consumers: []
       - address: 192.168.9.67
         kind: Service VIP

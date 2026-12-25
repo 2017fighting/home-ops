@@ -504,21 +504,24 @@ drift it names, and `--apply` reverts it.
 **The ProxyAuth Domains are the gate's table** (ADR-0091 D3) and are NOT in the script — they
 name hostnames, which change with the registry. They are rows in VoidAuth's database, written in
 the admin UI (Admin → ProxyAuth), and the gate consults them on EVERY request to the edge. The
-four rows the registry's `gated` names require:
+rows the registry's `gated` names require:
 
 | Domain | Allowed Groups | MFA Required |
 | --- | --- | --- |
 | `lanraragi.<zone>/*` | `auth_admins` | yes |
 | `neokikoeru.<zone>/*` | `auth_admins` | yes |
 | `qbittorrent.<zone>/*` | `auth_admins` | yes |
-| `syncthing.<zone>/*` | `auth_admins` | yes |
+
+`syncthing.<zone>/*` left with the app (2026-12): the registry row is no longer `gated`, so the
+ProxyAuth row is a permission nothing uses — delete it in the same admin UI. (`mdcng.<zone>/*`
+is a `gated` row since 2026-12-20 and is not in this table yet — verify it live before adding
+it.)
 
 A `gated` registry row's `gateGroups` is the declaration these rows are held to. Every other
 hostname needs NO row: VoidAuth's own name is always let through (`request_to_self_url`), and an
 undeclared hostname gets a redirect to the forbidden page — which is why a row that is MISSING
-closes its name rather than opening it. **Create the four rows BEFORE the gate PR merges**; the
-moment `edge-ext-auth` points at VoidAuth an empty table is four dark names. Check what is live:
-
+closes its name rather than opening it. **Create the rows BEFORE the gate PR merges**; the
+moment `edge-ext-auth` points at VoidAuth an empty table is dark names. Check what is live:
 ```bash
 curl -sk -b "$JAR" https://auth.<zone>/api/admin/proxyauths | jq -r '.[] | "\(.domain)  groups=\(.groups|join(","))  mfa=\(.mfaRequired)"'
 ```

@@ -1,5 +1,12 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# RETIRED APP, RETAINED CLAIM (2026-12). The syncthing workloads left Git — the HelmRelease,
+# the HTTPRoute and the gate policy — and the `syncthing` Kustomization pruned them. This file
+# (and syncthing-devices-pvc.yaml) is the only reason the App Registry row and this directory
+# still exist: lint check 1 keeps the row and the dir 1:1, and the row's namespace step is what
+# keeps the namespace alive. Deleting this file deletes the claim; the data on it is not
+# released until the operator says so.
+#
 # The synced tree — `/data1` (~8 GiB today: a games console's ROM/save/overlay set plus a work
 # folder). Whatever the peers hold, this is the copy that is here.
 #

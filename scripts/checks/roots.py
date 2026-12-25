@@ -438,7 +438,6 @@ def namespaces(snap: Snapshot) -> list[Finding]:
 #                                               the releaseName field — never a
 #                                               name derived from the directory)
 #   TWO or more  => `<releaseName>-<key>`      (immich-main + immich-machine-learning,
-#                                               syncthing-main + syncthing-p2p,
 #                                               authelia-... + vaultwarden-...)
 # `kubectl get svc -A` was the ground truth: every service name in this repo is
 # what the cluster actually created, not what the chart docs suggested.

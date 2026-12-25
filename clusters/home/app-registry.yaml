@@ -366,10 +366,18 @@ spec:
       deps: [] # ClusterIP-only; no traefik/DB/storage
     - name: syncthing
       path: apps/syncthing
-      edge: gated
-      gateGroups: [auth_admins] # the admission lanraragi's row explains (ADR-0085 D6)
-      deps:
-        - name: edge
+      # RETIRED 2026-12, DATA RETAINED. The workloads (HelmRelease, HTTPRoute, gate policy) left
+      # Git and the `syncthing` Kustomization pruned them; the row stays ONLY because check 1
+      # keeps the row and the dir 1:1 and the dir still declares the two claims whose data is
+      # not released (syncthing-devices 5Gi, syncthing-folders 100Gi). This row's namespace step
+      # is what keeps the namespace — and with it the claims — alive, so the row must not go
+      # before the data does. No `edge:` because nothing here has a route any more.
+      #
+      # To release the data later: delete the two PVC files with this row and dir, then by hand
+      # (the prune markers above disarm row-driven GC) `flux delete kustomization syncthing
+      # -n flux-system`, `kubectl delete ns syncthing`, and the two Retain PVs with their
+      # datasets.
+      deps: [] # claims only; nothing here waits on the edge or storage any more
     - name: vaultwarden
       path: apps/vaultwarden
       edge: native
