@@ -156,7 +156,8 @@ the 2 → 1 case renames. So:
 #      neither sudo nor write access to a dataset (the files are root:root), so a NAS-local rsync
 #      is not available to us. The pod is the equivalent: every export is created with
 #      mapall root:wheel (the driver's default), so the pod's root IS the share's root and what
-#      lands is what the source held.
+#      lands is what the source held, owner included — and an NFS owner is the one thing a block
+#      claim must not keep (the chown step below).
 kubectl -n "$ns" apply -f - <<EOF
 apiVersion: v1
 kind: Pod
@@ -188,6 +189,23 @@ kubectl -n "$ns" exec pvc-mover -- sh -c \
 kubectl -n "$ns" scale deploy/<app> --replicas=0     # or the StatefulSet / HelmRelease's replicas
 kubectl -n "$ns" exec pvc-mover -- rsync -aHA --numeric-ids /old/ /new/
 kubectl -n "$ns" exec pvc-mover -- du -sb /old /new
+
+# ---- NFS → BLOCK ONLY (a `truenas-nfs-*` source, a `truenas-iscsi-*` target): hand the copy to
+#      the app, from the root mover pod. `--numeric-ids` copies the source's owner verbatim, and
+#      on an NFS export that owner is an artifact, not the app's uid (the paragraph below). It
+#      bites only here: fsGroup on the block claim cannot rescue it — it chowns the GROUP
+#      recursively and sets the setgid bit on the volume root (`OnRootMismatch` skips even that
+#      when the root already matches) and never touches an owner — so `0:65532` mode 0600 is
+#      `permission denied` for the app on its first start. `<uid>:<gid>` is the app's own:
+#      runAsUser/runAsGroup where it sets them, else the fsGroup paired with the image's nonroot
+#      user (magpie: 65532:65532). AFTER the last rsync, never before — `-a` re-applies the
+#      source's owner to every file a pass transfers. Not `--chown`/`--usermap`: the copy stays
+#      faithful (a block→block move needs the owner it copied) and the owner decision stays a
+#      visible step with its own check — the two `find` lines: what came over, then nothing.
+uid=<uid>; gid=<gid>
+kubectl -n "$ns" exec pvc-mover -- sh -c "find /new ! -uid $uid | head"   # the offenders, if any
+kubectl -n "$ns" exec pvc-mover -- chown -R "$uid:$gid" /new
+kubectl -n "$ns" exec pvc-mover -- sh -c "find /new ! -uid $uid | head"   # empty now
 kubectl -n "$ns" delete pod pvc-mover
 
 # ---- PR 2: point the app at the new claim — app-template:
@@ -201,6 +219,23 @@ kubectl -n "$ns" delete pod pvc-mover
 #      volume is still on the appliance as a hand-recoverable copy, but the "both claims coexist"
 #      rollback window closes at merge time, not at a cleanup step you choose.
 ```
+
+**The owner an NFS export shows is an artifact, and a block claim takes it literally.** Every CSI
+NFS share here is created with mapall root:wheel — on the appliance `midclt call sharing.nfs.query`
+shows `mapall_user: root` and `mapall_group: wheel` on every share commented
+`CSI volume nova/home-ops/nfs/<tier>/pvc-<uuid>`, and `/etc/exports` renders each one as
+`anonuid=0,anongid=0,all_squash` (read on the appliance 2026-12-25) — so the server authorizes
+every client as root:wheel, and the on-disk owner is whatever an earlier root copy or chown left
+there (magpie: `0:65532`), not the uid the app runs as. Over NFS that never shows: root reads
+anything, which is why the mover pod works and why the app read files it did not own. On the block
+device the kernel checks the real owner, and `0:65532` mode `0600` is unreadable for uid 65532.
+That is ADR-0099 › Ran (2026-12-24, PRs #62 and #64): the first pod on `magpie-state-block`
+logged `permission denied` on `providers.json`, `logins.json`, `settings.json` and
+`caller-keys.json`, and `chown -R 65532:65532` from a root pod on the claim, app at zero
+replicas, cleared it. The step above is that fix, placed before the mover pod goes away; it
+applies to every `truenas-nfs-*` → `truenas-iscsi-*` move, while block→block and NFS→NFS moves
+keep the owner they copied. A volume that legitimately holds several uids — not seen in this
+estate yet — needs a decision per owner, not one recursive chown.
 
 Budget the copy at the **NFS round trip**, not the pool's write speed — the bytes cross the
 network twice, so halve the link: ~50–125 MB/s, i.e. seconds for a small volume and 30–70 minutes
