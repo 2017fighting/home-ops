@@ -43,7 +43,7 @@ FOREIGN_CHARTS: dict[str, str] = {
 # ---------------------------------------------- the GPU-node exclusion (ADR-0094)
 # #217 retired node selectors, affinities and tolerations: a resource request is the pin, because
 # scarcity is what places a pod. A pod that must NOT run on the GPU node is the one case a request
-# cannot state — nothing on cp-1 is scarce to qbittorrent, and cp-1 is also an untainted
+# cannot state — nothing on cp-1 is scarce to these apps, and cp-1 is also an untainted
 # control-plane node whose kube-apiserver a 3.1 GiB transcription Job starved on 2026-12-20. So
 # these apps say "not the GPU node" and nothing else. NAMED (only a listed app) and CHECKED (the
 # affinity must be exactly that exclusion, plus — for the same-node set below — the podAffinity of
@@ -52,7 +52,6 @@ FOREIGN_CHARTS: dict[str, str] = {
 NON_GPU_NODE_AFFINITY: dict[str, str] = {
     "magpie": "ADR-0094",
     "outline": "ADR-0094",
-    "qbittorrent": "ADR-0094",
 }
 
 # -------------------------------------------- the same-node podAffinity (ADR-0099)

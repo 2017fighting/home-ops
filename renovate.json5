@@ -304,7 +304,7 @@
     },
     {
       // talos/k8s 版本：升级完全由手工窗口管理，禁止 Renovate 提 PR（先例：
-      // qbittorrent 锁版本）。关键原因：k8s_version 并非惰性 —— 它驱动
+      // qbittorrent 锁版本，该应用 2026-12 退役、规则随之删除）。关键原因：k8s_version 并非惰性 —— 它驱动
       // talos_machine_configuration（kube-* 组件镜像由 Talos 从它派生，
       // ADR-0026 D2），merge 后任何一次 terraform apply 都会立即翻转三节点
       // 控制面（且 for_each 可能三台同时打）；talos_version 虽惰性但必须与 k8s
@@ -315,14 +315,6 @@
       // talosctl/kubectl 只随集群升级窗口动，不单独提 PR。）
       description: "talos/k8s 版本锁窗口手工管理（不自动提 PR）",
       matchPackageNames: ["siderolabs/talos", "kubernetes/kubernetes"],
-      enabled: false
-    },
-    {
-      // qbittorrent 锁版本：private tracker (PT) 普遍按客户端版本白名单放行，
-      // upstream 最新版尚未被各 PT 站点加白时 announce 会被拒 / 限流。保持当前
-      // tag 不动，直到确认新版本已被主流 PT 站点加白再手动放开。
-      description: "qbittorrent 锁版本，不再升级",
-      matchPackageNames: ["linuxserver/qbittorrent"],
       enabled: false
     },
     {

@@ -324,16 +324,17 @@ class RealFilesTest(unittest.TestCase):
         self-registered account in no group walks into every gated name. The second is any other
         group: Authelia ended in `subject: user:zhao` and Casdoor's `gate` permission was
         `users: [people/zhao]`, so the old admission was ONE person, and `group:friends` was a
-        template that was never instantiated — putting a wider group here opens four of the
-        operator's private services (a download client, a manga library, an audio library, a
-        library organiser) to everyone in it. `auth_admins` is that one person in VoidAuth's
+        template that was never instantiated — putting a wider group here opens three of the
+        operator's private services (a manga library, an audio library, a library organiser) to
+        everyone in it. `auth_admins` is that one person in VoidAuth's
         vocabulary, and it is NOT `autoAssign` (ADR-0091 D5), which is what keeps a signup out
         of these names.
 
         `mdcng` joined 2026-12-20 as the fifth: a library organiser that moves and deletes files
         in the media tree is the operator's, and its WebUI login is deliberately off — the gate
-        is the only boundary, which is what `gated` (not `sso`) promises. `syncthing` left
-        2026-12 (retired; its two claims stay behind as data-only files), back to four.
+        is the only boundary, which is what `gated` (not `sso`) promises. `syncthing` and
+        `qbittorrent` left 2026-12 (retired; their claims stay behind as data-only files), back to
+        three.
         """
         rows = self.registry_rows()
         gated = {
@@ -342,7 +343,7 @@ class RealFilesTest(unittest.TestCase):
             if (gateclass.row(row.get("edge")) is not None
                 and gateclass.row(row.get("edge")).ext_auth is gateclass.ExtAuth.NONE)
         }
-        self.assertEqual(sorted(gated), ["lanraragi", "mdcng", "neokikoeru", "qbittorrent"])
+        self.assertEqual(sorted(gated), ["lanraragi", "mdcng", "neokikoeru"])
         for name, groups in gated.items():
             self.assertEqual(groups, ["auth_admins"], f"{name} admits {groups!r}")
 

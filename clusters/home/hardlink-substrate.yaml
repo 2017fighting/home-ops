@@ -49,7 +49,10 @@ spec:
     - name: mdcng
     - name: moviepilot
     - name: neokikoeru
-    - name: qbittorrent
+    # (qbittorrent lived here: retired 2026-12. Its PV/PVC pair is NOT garbage-collected by this
+    # removal — both markers above — so `kubectl -n qbittorrent delete pvc media && kubectl delete pv
+    # media-hardlink-substrate-qbittorrent` is the operator's post-merge step; the NFS data on
+    # TrueNAS is never touched. The downloads it wrote stay on the shared tree for mdcng/qui.)
     - name: qui # orphaned-project scan stats torrent files on disk — needs qbittorrent's view
   resources:
     - apiVersion: v1

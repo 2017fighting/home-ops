@@ -371,9 +371,6 @@ class RealTree(unittest.TestCase):
             [
                 ("apps/egress-canary/configmap.yaml:data.canary.py", "apps/egress-canary/canary.py"),
                 ("apps/hath/egress-proxy-configmap.yaml:data.proxy.py", "apps/hath/proxy.py"),
-                ("apps/qbittorrent/configmap.yaml:data.init_conf.py", "apps/qbittorrent/init_conf.py"),
-                ("apps/qbittorrent/configmap.yaml:data.announce.py", "apps/qbittorrent/announce.py"),
-                ("apps/qbittorrent/configmap.yaml:data.warm.py", "apps/qbittorrent/warm.py"),
                 (
                     "infrastructure/database/cnpg-reaper/configmap.yaml:data.reaper.py",
                     "infrastructure/database/cnpg-reaper/reaper.py",

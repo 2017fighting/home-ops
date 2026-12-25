@@ -106,7 +106,7 @@ Implementation: `scripts/egressmodel.py`; its contract suite is `scripts/tests/t
 its HCL reader `scripts/tfread.py`.
 
 **Egress VIP**: A Cilium LB address that makes an app's *inbound* independent of the node it runs on —
-`.70` for qBittorrent's fixed BT port, `.71` for hath's client port. A redirect on the router forwards a
+`.71` for hath's client port (`.70` was qBittorrent's until it retired, 2026-12). A redirect on the router forwards a
 **constant Bind Port** to the VIP, and the STUN-discovered **Public Port** is only what the app
 announces: the two numbers are unrelated (measured 27257 → 38698), and only the first is ever matched
 on. Declared once in `infrastructure/cilium/ippool.yaml` (ADR-0010's ownership table). _Avoid_: pointing
@@ -136,12 +136,12 @@ moves), calling the sweep of a reschedule "a port change" (with a router-side Pu
 
 **Bind Port**: The local port a `natmap` process holds for one app — declared in the `Punch` object,
 preserved by the router's fullcone NAT as its WAN-side port, and matched on by the redirect. It is NOT
-the app's listen port: the redirect remaps it onto 6881 (qBittorrent) / 44388 (hath). One per Punch, and
+the app's listen port: the redirect remaps it onto hath's 44388 (qBittorrent's was 6881). One per Punch, and
 the only port number that is ever chosen. _Avoid_: "listen port" (the app's own), "internal port"
 (ambiguous — natmap's JSON field `inner_port` is this Bind Port while `port` is the **Public Port**).
 
 **Public Port**: The port the carrier's CGNAT assigned to a Punch — the one number an app must announce
-(qBittorrent's `announce_port`, hath's settings page) and the one number nothing can predict or choose:
+(hath's settings page; qBittorrent's was `announce_port`) and the one number nothing can predict or choose:
 measured 27257 → 38698 and 44388 → 38697 on the same link, allocated independently of the Bind Port.
 _Avoid_: using it in a redirect (no rule ever sees it), calling it the app's listen port, assuming a
 port-preserving carrier (this link is not one).
@@ -241,7 +241,7 @@ Implementation: each shape has its own manager and file patterns — `flux` for 
 
 ## Storage
 
-**Hardlink Substrate**: The single shared `data/media` ZFS dataset that the media pipeline's apps (qbittorrent + jellyfin + moviepilot + autosubs + neokikoeru + qui) must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
+**Hardlink Substrate**: The single shared `data/media` ZFS dataset that the media pipeline's apps (jellyfin + moviepilot + autosubs + neokikoeru + qui) must co-mount so cross-app hardlinks work. Hardlinks cannot cross ZFS datasets, so this dataset is deliberately _not_ split per app. (See ADR-0001.) _Avoid_: "media volume," "media share."
 
 Implementation: `clusters/home/hardlink-substrate.yaml` — a flux-operator ResourceSet whose `inputs` are the membership rows (one per media app); the NFS facts and the PV+PVC pair template live once in the shared template, each rendered object carrying BOTH prune-disabled markers (the operator's GC honors only its own key). Membership ≠ registration: an app can exist without mounting media.
 

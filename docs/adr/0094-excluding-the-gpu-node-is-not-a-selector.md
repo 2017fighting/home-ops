@@ -3,7 +3,9 @@
 Status: Accepted (2026-12-20). **Amended 2026-12-24: magpie also carries the same-node `podAffinity`
 of [ADR-0099](0099-magpie-block-volume-keeps-the-rolling-handover.md)** — the one named exception
 beside the GPU exclusion, checked by `SAME_NODE_ROLLOUT_AFFINITY` in `scripts/checks/registration.py`;
-everything below still holds for outline and qbittorrent and for any other affinity shape. It amends the scheduling rule #217 left behind (CONTEXT.md
+everything below still holds for outline and qbittorrent and for any other affinity shape. **Amended
+2026-12-26: qbittorrent retired** (its config claim stays behind as a data-only file), so the set is
+`magpie` and `outline` and qbittorrent's part below is history. It amends the scheduling rule #217 left behind (CONTEXT.md
 "Retired: Workload Profile", which says scheduling is `resource limits` and nothing else) for
 one shape only: an app may say **not the GPU node**, and still nothing may say *this* node.
 The exception is declared in `scripts/checks/registration.py` as `NON_GPU_NODE_AFFINITY` and
@@ -97,7 +99,7 @@ claims (the old pod must end before the block volume detaches, so a cross-node m
 magpie is `RollingUpdate` on an RWX claim (the two-pod overlap ADR-0046 relies on). qbittorrent
 egresses through its node's pool address, `.80`/`.82` instead of `.81` — ADR-0032 made that
 address per node precisely so a reschedule is not a change of WAN identity, and the inbound
-path (the `192.168.9.70` VIP plus the punch sidecar) does not depend on the node.
+path (the Egress VIP, `.70` while the app existed, plus the punch sidecar) does not depend on the node.
 
 Adding a fourth app to the set is an edit to `NON_GPU_NODE_AFFINITY` plus an amendment here.
 The list is meant to stay short: it is for pods that are large, steady, and indifferent to

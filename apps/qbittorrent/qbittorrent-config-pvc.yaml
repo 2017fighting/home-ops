@@ -1,5 +1,12 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# RETIRED APP, RETAINED CLAIM (2026-12). The qbittorrent workloads left Git — the HelmRelease,
+# the HTTPRoute, the gate policy, the Punch and the scrape/rule pair — and the `qbittorrent`
+# Kustomization pruned them. This file is the only reason the App Registry row and this directory
+# still exist: lint check 1 keeps the row and the dir 1:1, and the row's namespace step is what
+# keeps the namespace alive. Deleting this file deletes the claim; the data on it — the session
+# database, every torrent's resume position — is not released until the operator says so.
+#
 # `/config` on a BLOCK tier (ADR-0075). #654's cold start was one GETATTR round trip per file over
 # NFSv4.1: the loader thread pinned in `nfs4_proc_getattr → rpc_wait_bit_killable` and a boot taking
 # 56 of the 90 minutes the startupProbe allowed, while the NAS's four `nfsd` threads were all in

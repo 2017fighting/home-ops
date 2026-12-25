@@ -222,12 +222,9 @@ depends = [
   "validate:test-render-root",
   "validate:test-rendereddocs",
   "validate:test-stage-list",
-  "validate:test-announce",
   "validate:test-egress-canary",
   "validate:test-cnpg-reaper",
   "validate:test-dataset-audit",
-  "validate:test-qbt-init",
-  "validate:test-qbt-warm",
   "validate:test-verify-images",
   "validate:test-lookups",
   "validate:lancache-zones",
@@ -663,16 +660,6 @@ run = "uv run --quiet --locked scripts/tests/test_rendereddocs.py"
 description = "Contract tests for the validation pass's stage list (offline)"
 run = "uv run --quiet --locked scripts/tests/test_stage_list.py"
 
-[tasks."validate:test-announce"]
-# The announce sidecar's own contract (scripts/tests/test_announce.py, #355): loads
-# `apps/qbittorrent/announce.py` and runs
-# `AnnounceSyncer` in-process over a fake WebUI + clock (three-step apply in order,
-# mid-run port change, qBittorrent restart re-apply, `port == 0` down document &
-# recovery, landing timeout, corrupt file, absent dir WARN) plus a real subprocess `/metrics`
-# smoke test against HttpWebUI. Nothing in-cluster is reachable from here.
-description = "Contract tests for the qBittorrent announce sidecar (offline)"
-run = "uv run --quiet --locked scripts/tests/test_announce.py"
-
 [tasks."validate:test-egress-canary"]
 description = "Contract tests for the egress canary probe (offline)"
 run = "uv run --quiet --locked scripts/tests/test_egress_canary.py"
@@ -699,20 +686,6 @@ run = "uv run --quiet --locked scripts/tests/test_cnpg_reaper.py"
 # that mis-parses `used` still reports a size (a wrong one).
 description = "Contract tests for the TrueNAS dataset audit (offline)"
 run = "uv run --quiet --locked scripts/tests/test_dataset_audit.py"
-
-[tasks."validate:test-qbt-init"]
-description = "Contract tests for the qBittorrent init_conf script (offline)"
-run = "uv run --quiet --locked scripts/tests/test_qbt_init.py"
-
-[tasks."validate:test-qbt-warm"]
-# The pre-warm step's own contract (scripts/tests/test_qbt_warm.py, #742): loads
-# `apps/qbittorrent/warm.py` and pins what the
-# initContainer's log is read for — which files are planned (largest first, `logs/` out), that
-# every read request is a whole page and consumes the whole file, that one unreadable file is a
-# WARN inside the summary and not the end of the warm-up, and that `main()` exits 0 on every
-# failure path. An initContainer that fails blocks a pod whose app was fine.
-description = "Contract tests for the qBittorrent pre-warm init step (offline)"
-run = "uv run --quiet --locked scripts/tests/test_qbt_warm.py"
 
 [tasks."validate:test-verify-images"]
 # Pre-upgrade image verification contract (scripts/verify-images.py): offline tests over

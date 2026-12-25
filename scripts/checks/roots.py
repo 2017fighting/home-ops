@@ -434,9 +434,9 @@ def namespaces(snap: Snapshot) -> list[Finding]:
 #
 # The naming rule, verified against the LIVE cluster rather than inferred from
 # docs or the chart source:
-#   ONE service  => `<releaseName>`            (qbittorrent's is `qbittorrent`,
-#                                               the releaseName field — never a
-#                                               name derived from the directory)
+#   ONE service  => `<releaseName>`            (whoami's is `whoami`, the releaseName
+#                                               field — never a name derived from the
+#                                               directory)
 #   TWO or more  => `<releaseName>-<key>`      (immich-main + immich-machine-learning,
 #                                               authelia-... + vaultwarden-...)
 # `kubectl get svc -A` was the ground truth: every service name in this repo is

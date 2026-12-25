@@ -7,8 +7,8 @@ CONVENTION (the one rule this module enforces, in both directions):
 
         # generated from <source> by scripts/embeddedpy.py --write — do not edit this block
 
-The program source is `apps/qbittorrent/announce.py`; the manifest at
-`apps/qbittorrent/configmap.yaml` carries the rendered block the pod mounts. Editing
+The program source is `apps/egress-canary/canary.py`; the manifest at
+`apps/egress-canary/configmap.yaml` carries the rendered block the pod mounts. Editing
 the YAML block by hand breaks the drift check, and `--write` overwrites it from the
 source. Linting is plain `ruff check .` now — the programs are real `.py` files.
 
@@ -69,7 +69,7 @@ class Program:
     """One generated block: its ConfigMap, the data key, and the sibling `.py` source."""
 
     configmap: str  # repo-relative manifest path
-    key: str  # the data key, e.g. `announce.py`
+    key: str  # the data key, e.g. `canary.py`
     source: str  # repo-relative source path, same directory as the manifest
 
     @property

@@ -70,7 +70,7 @@ apart gives bytes read, syscalls and CPU ticks without touching the filesystem �
 
 ## ConfigMap programs
 
-The `.py` programs the cluster mounts — egress canary, hath proxy, qbittorrent's three, cnpg-reaper — are source files beside their ConfigMap manifest; the `data.<name>.py` block is generated from them (ADR-0090). Edit the `.py`, then regenerate; `validate:embeddedpy` is the drift check.
+The `.py` programs the cluster mounts — egress canary, hath proxy, cnpg-reaper — are source files beside their ConfigMap manifest; the `data.<name>.py` block is generated from them (ADR-0090). Edit the `.py`, then regenerate; `validate:embeddedpy` is the drift check.
 
 ```bash
 uv run scripts/embeddedpy.py --write   # regenerate every data.<key>.py block from its sibling .py
@@ -510,10 +510,10 @@ rows the registry's `gated` names require:
 | --- | --- | --- |
 | `lanraragi.<zone>/*` | `auth_admins` | yes |
 | `neokikoeru.<zone>/*` | `auth_admins` | yes |
-| `qbittorrent.<zone>/*` | `auth_admins` | yes |
 
-`syncthing.<zone>/*` left with the app (2026-12): the registry row is no longer `gated`, so the
-ProxyAuth row is a permission nothing uses — delete it in the same admin UI. (`mdcng.<zone>/*`
+`syncthing.<zone>/*` and `qbittorrent.<zone>/*` left with their apps (2026-12): both registry rows
+are no longer `gated`, so the ProxyAuth rows are permissions nothing uses — delete them in the same
+admin UI. (`mdcng.<zone>/*`
 is a `gated` row since 2026-12-20 and is not in this table yet — verify it live before adding
 it.)
 

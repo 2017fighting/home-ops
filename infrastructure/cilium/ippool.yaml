@@ -22,8 +22,8 @@
 #   .68  Service VIP  dns                 Cluster DNS itself
 #   .69  Service VIP  vector-aggregator   the Log Intake (ADR-0018): router syslog
 #                                         now, the Talos machines later; write-only
-#   .70  Service VIP  qbittorrent         BT ingest — the privatenet's announce/inbound
-#                                         port; fixed 6881 since ADR-0025 (spec #206)
+#   .70            free                was qbittorrent, retired 2026-12 (the app left; its
+#                                         config claim stays, no Service does)
 #   .71  Service VIP  hath                H@H client port 44388; the natmap target that
 #                                         stops moving when the pod moves (ADR-0025)
 #   .72-.79           free
@@ -70,24 +70,14 @@ metadata:
         note: the Log Intake (ADR-0018) — router syslog now, the Talos machines later
         pinned_in: infrastructure/vector/helmrelease-aggregator.yaml
         consumers: []
-      - address: 192.168.9.70
-        kind: Service VIP
-        owner: qbittorrent
-        note: BT ingest on a fixed 6881; the router's natmap target is this address, not a node (ADR-0025)
-        pinned_in: apps/qbittorrent/helmrelease.yaml
-        # The punch's `target` names this address on its INNER side (ADR-0044): the
-        # router DNATs bindPort -> 192.168.9.70:6881, which is why the punch is a
-        # consumer of the VIP and not a second pin. `.71` carries the same line for
-        # hath's punch.
-        consumers:
-          - apps/qbittorrent/punch.yaml
       - address: 192.168.9.71
         kind: Service VIP
         owner: hath
         note: H@H client port 44388; inbound stops depending on which node runs the pod (ADR-0025)
         pinned_in: apps/hath/helmrelease.yaml
-        # Same shape as `.70`: hath's punch `target` names this address on the inner
-        # side, so the CR is a consumer of the VIP, not a second pin (ADR-0044, #352).
+        # hath's punch `target` names this address on the INNER side (ADR-0044): the router
+        # DNATs bindPort -> 192.168.9.71:44388, which is why the punch is a consumer of the
+        # VIP and not a second pin. (The retired qbittorrent row had the same shape.)
         consumers:
           - apps/hath/punch.yaml
 spec:
