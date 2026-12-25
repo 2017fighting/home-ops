@@ -236,3 +236,20 @@ Two things batch 3 added to the record, both about time rather than correctness:
 The decision itself — five classes, one `datasetPath` per tier, the schedule read once at
 `CreateVolume` — has needed no amendment through 27 volumes. What the batches changed is only the
 procedure around it.
+
+## Amendment (2026-12-25) — the stuck unmount has a release that is not a reboot
+
+The batch-3 note above ("not even `zfs unmount -f` as root clears; they wait for a NAS reboot") is
+half right. `-f` really does nothing on Linux — OpenZFS maps it to `MNT_FORCE`, which the kernel
+honours only for filesystems that implement `umount_begin`, and ZFS does not — but the reboot was
+never the ingredient. The kernel's lazy unmount is: `umount -l /mnt/<handle>` on the appliance
+returned at once on `snap30d/pvc-ed6ebd31…` (25.10.8, OpenZFS 2.3.9), in the state the batch-3
+three were recorded in — share gone, export table empty, nothing in `fuser`. Underneath sat the
+second shape, ADR-0099's stale NFSv4 open (`magpie/log-v1.bin`, still listed for `home-cp-2`),
+which a lazy unmount does not touch: it frees the mount, not the superblock, and the `DELETE`
+kept refusing until that one client's lease was expired by hand
+(`echo expire > /proc/fs/nfsd/clients/<id>/ctl`); the next `DeleteVolume` deleted it, PV and all. The holder is knfsd's
+cernel-side reference, not a wedge, and the reboots that released the earlier ones were the blunt
+version of both steps. The decision is untouched; `docs/storage-snapshots.md` › "Deleting" carries
+the procedure in place of the reboot window: `umount -l`, read `/proc/fs/nfsd/clients/*/states`,
+expire the one client if an open is still there, `DELETE`.

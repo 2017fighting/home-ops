@@ -455,10 +455,10 @@ that were measured on 2026-12-05 (#488, `vmsingle` and `vmalertmanager`):
   ```
 
 Then **expect the first dataset destroy to be refused once.** An iSCSI zvol returns `422 dataset is
-busy` for a few minutes after its pod is gone — a LUN/session drain, not the stuck-forever shape the
-"Deleting" section records for NFS datasets (which needed a NAS reboot). Both monitoring zvols went
-`200` on a retry four minutes later. So: retry once after a few minutes, and only after that read a
-`busy` as the reboot-class problem.
+busy` for a few minutes after its pod is gone — a LUN/session drain, not the stuck shape the
+"Deleting" section records for NFS datasets (which clears with a lazy unmount on the appliance).
+Both monitoring zvols went `200` on a retry four minutes later. So: retry once after a few minutes,
+and only after that read a `busy` as the stuck kind.
 
 That is a legitimate answer when the volume holds a bounded, replayable asset rather than state:
 the three monitoring claims went this way on 2026-12-05 (#488), dropping 1.8 GiB of series, 14 days
@@ -814,19 +814,60 @@ dataset whose share does not sit under it, because a share pointing at a missing
 export, not a no-op. The iSCSI half is step 2, and it does *not* clean itself up: a zvol destroyed
 with its extent still attached leaves the extent pointing at a path that no longer exists.
 
-**`dataset is busy` (HTTP 422, errno 16) is a stuck ZFS unmount, and only a NAS reboot clears it.**
-Three datasets stuck this way across batches 2–3, and the pattern is not what it looked like at
-first. Each refused `DELETE` with `cannot unmount … pool or dataset is busy` — no NFS share left,
-no client, no stage mount on any node (`talosctl -n <ip> mounts`), no child dataset. `zfs unmount
--f` **as root on the appliance also refused**. Nothing in userspace holds these; the kernel does,
-and only a reboot of the appliance releases it. They are `Released`, superseded, referenced by
-nothing — safe to leave until a reboot window, and every reboot so far has released them on the
-first `DELETE`: the batch-2/3 three after the 2026-12-10 window (`docs/hypervisor.md` › the window,
-step 6) and #704's four after the next one. The 2026-12-14 pass that cleared `nova/k8s`'s 22
-orphans (and four others) went 26-for-26 on the first attempt, and seeding each delete from the
-audit's own report
-(no share, no task, nothing mounted) is what made that possible. `nova/k8s` is down to its single
-deliberate `KEEP` dataset — `pvc-03fd36c6`, javdb-rss's state (ADR-0031).
+**`dataset is busy` (HTTP 422, errno 16) is a stuck ZFS unmount, and a lazy unmount on the
+appliance clears it — no reboot needed (measured 2026-12-25).** Each one refuses `DELETE` with
+`cannot unmount … pool or dataset is busy` — no NFS share left, no client holding it, no stage
+mount on any node (`talosctl -n <ip> mounts`), no child dataset — and `zfs unmount -f` **as root
+on the appliance refuses too**. That is not a wedge. Nothing in userspace holds these; a kernel
+reference does, and the one that fits every observation is knfsd's: its export lookup and file
+caches outlive the share, and `fuser`/`lsof` cannot see kernel threads (ADR-0099 caught the one
+visible shape, an NFSv4 open state still listed for a node). `-f` does nothing on Linux because
+OpenZFS maps `MS_FORCE` to `MNT_FORCE` (`lib/libspl/include/os/linux/sys/mount.h`, 2.3.9), which
+the kernel honours only for filesystems that implement `umount_begin` (NFS, FUSE); ZFS does not, so
+it is the plain umount again. The kernel's own lazy unmount is the release:
+
+```bash
+# on the appliance, as root; the mountpoint is /mnt/<handle>
+sudo umount -l /mnt/nova/home-ops/nfs/snap30d/pvc-<uuid>
+zfs get -H -o value mounted nova/home-ops/nfs/snap30d/pvc-<uuid>   # -> no
+```
+
+It returns at once, the mount leaves `/proc/mounts`, and the dataset is then step 4's to delete:
+`DELETE` once more. Before the lazy unmount, confirm the share is really gone — `sudo exportfs
+-v` and `/proc/fs/nfsd/exports` empty — because a live export holds the mount legitimately, and
+the fix for that is the share, not the unmount.
+
+**The lazy unmount frees the mount, not the superblock.** If `DELETE` still answers `busy`
+afterwards, read `sudo cat /proc/fs/nfsd/clients/*/states`: an `open` naming one of this volume's
+files is ADR-0099's shape, a stale NFSv4 open the node never closed (its `filename` is relative
+to the export root, so grepping the uuid finds nothing — look for the file). The server never
+laundries it on its own: it expires state per *client*, and the node renews every few seconds for
+its other 77 states. Release it where it is narrowest — the one client, not the appliance:
+
+```bash
+# on the appliance: the client directory whose info names the node
+sudo grep -E 'address|name' /proc/fs/nfsd/clients/*/info
+echo expire | sudo tee /proc/fs/nfsd/clients/<id>/ctl   # forces that client's lease to expire
+```
+
+The node's `hard` mounts recover their state transparently; `systemctl restart nfs-server` does
+the same to every node at once, and a node reboot is the blunt version of both. Then `DELETE`
+once more.
+
+Verified on `snap30d/pvc-ed6ebd31…` (TrueNAS 25.10.8, kernel 6.12, OpenZFS 2.3.9): share gone,
+export table empty, `zfs unmount` and `zfs unmount -f` refused through 15 s of retries, `umount -l`
+immediate — and the `DELETE` five minutes later still refused, because `states` listed
+`magpie/log-v1.bin` open for `home-cp-2` (ADR-0099's leftover). `echo expire` on that one client;
+the node came back with its 38 live states, the stale open did not, and the provisioner's next
+`DeleteVolume` logged `Volume deleted successfully` — PV and dataset both gone, no reboot. The
+reboots that "cleared" the earlier ones were the blunt version of both steps — a reboot is the
+largest lazy unmount and an expire of every client at once. The stuck ones are
+`Released`, superseded, referenced by nothing; the batch-2/3 three went after the 2026-12-10 window
+(`docs/hypervisor.md` › the window, step 6) and #704's four after the next one. The 2026-12-14 pass
+that cleared `nova/k8s`'s 22 orphans (and four others) went 26-for-26 on the first attempt, and
+seeding each delete from the audit's own report (no share, no task, nothing mounted) is what made
+that possible. `nova/k8s` is down to its single deliberate `KEEP` dataset — `pvc-03fd36c6`,
+javdb-rss's state (ADR-0031).
 
 What is **not** the cause: size, tier, app, or how long you waited (15 s, 15 s and 95 s between
 last unmount and first `DELETE`). What **might** be, unverified: all three were the small volume of
@@ -837,8 +878,9 @@ stuck. So the working rule is an ordering, not a timer:
 > finish every copy pod in the namespace, **then** stop the app, **then** wait a beat, **then** `DELETE`.
 
 And a rule that *is* settled: **do not retry a busy `DELETE` in a loop.** Once the first attempt has
-failed against a held lease, twenty minutes of retries change nothing — stop, record it in #502,
-and move on.
+failed, twenty minutes of retries change nothing — stop, `umount -l` the mountpoint on the
+appliance (above), then `DELETE` once more. #502 is the record of the ones that waited for a
+reboot before that was known.
 
 **Do not conclude "busy" means "in use" without checking all three places**: the share list, the
 NFS clients, and the kubelet's mounts. In every case the first two were empty and the third was only
