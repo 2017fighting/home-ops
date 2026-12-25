@@ -510,12 +510,14 @@ rows the registry's `gated` names require:
 | --- | --- | --- |
 | `lanraragi.<zone>/*` | `auth_admins` | yes |
 | `neokikoeru.<zone>/*` | `auth_admins` | yes |
-| `qbittorrent.<zone>/*` | `auth_admins` | yes |
 
-`syncthing.<zone>/*` left with the app (2026-12): the registry row is no longer `gated`, so the
-ProxyAuth row is a permission nothing uses — delete it in the same admin UI. (`mdcng.<zone>/*`
-is a `gated` row since 2026-12-20 and is not in this table yet — verify it live before adding
-it.)
+Two ProxyAuth rows outlive their `gated` registry rows (2026-12): `syncthing.<zone>/*` (the
+app retired) and `qbittorrent.<zone>/*` (the row is `native` since 2026-12-25 — the WebUI's own
+login is the gate — and its SecurityPolicy is gone, so nothing sends the name to VoidAuth).
+Neither row is consulted any more: deleting one is cleanup, not a routing step. Until it is
+deleted a `git revert` of the change is instant, so delete once the change has soaked.
+(`mdcng.<zone>/*` is a `gated` row since 2026-12-20 and is not in this table yet — verify it
+live before adding it.)
 
 A `gated` registry row's `gateGroups` is the declaration these rows are held to. Every other
 hostname needs NO row: VoidAuth's own name is always let through (`request_to_self_url`), and an
@@ -532,7 +534,7 @@ curl -sk -b "$JAR" https://auth.<zone>/api/admin/proxyauths | jq -r '.[] | "\(.d
 and `enableEnvoyPatchPolicy` were deleted 2026-12-18 when `apps/voidauth` moved to the fork image
 carrying voidauth/voidauth#708 (ADR-0091 D4 third amendment): VoidAuth's forward-auth falls back
 to Host / protocol / the original URL (stripping the `/api/authz/forward-auth` mount prefix Envoy
-appends) and accepts every HTTP method. The four `apps/<app>/securitypolicy.yaml` keep
+appends) and accepts every HTTP method. The three `apps/<app>/securitypolicy.yaml` keep
 `extAuth.http.path: /api/authz/forward-auth` and `headersToExtAuth` unchanged, and check 4c keeps
 the per-gated-row policy assertions (each gated row has a policy, no non-gated app carries
 `extAuth`, no Gateway-scoped `extAuth`).

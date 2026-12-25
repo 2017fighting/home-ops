@@ -29,9 +29,6 @@ spec:
     - group: gateway.envoyproxy.io
       kind: SecurityPolicy
       namespace: neokikoeru
-    - group: gateway.envoyproxy.io
-      kind: SecurityPolicy
-      namespace: qbittorrent
   to:
     - group: ""
       kind: Service

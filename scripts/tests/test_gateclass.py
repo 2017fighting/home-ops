@@ -314,7 +314,7 @@ class RealFilesTest(unittest.TestCase):
         )
 
     def test_the_real_admission_is_the_operator_group_not_every_account(self):
-        """ADR-0085 D6 as amended by ADR-0091 D5, against the REAL rows: the four gated names admit
+        """ADR-0085 D6 as amended by ADR-0091 D5, against the REAL rows: the gated names admit
         `auth_admins`, and nobody else.
 
         The declaration is all lint can weigh now: VoidAuth's ProxyAuth Domain table is database
@@ -324,9 +324,9 @@ class RealFilesTest(unittest.TestCase):
         self-registered account in no group walks into every gated name. The second is any other
         group: Authelia ended in `subject: user:zhao` and Casdoor's `gate` permission was
         `users: [people/zhao]`, so the old admission was ONE person, and `group:friends` was a
-        template that was never instantiated — putting a wider group here opens four of the
-        operator's private services (a download client, a manga library, an audio library, a
-        library organiser) to everyone in it. `auth_admins` is that one person in VoidAuth's
+        template that was never instantiated — putting a wider group here opens three of the
+        operator's private services (a manga library, an audio library, a library organiser) to
+        everyone in it. `auth_admins` is that one person in VoidAuth's
         vocabulary, and it is NOT `autoAssign` (ADR-0091 D5), which is what keeps a signup out
         of these names.
 
@@ -334,6 +334,8 @@ class RealFilesTest(unittest.TestCase):
         in the media tree is the operator's, and its WebUI login is deliberately off — the gate
         is the only boundary, which is what `gated` (not `sso`) promises. `syncthing` left
         2026-12 (retired; its two claims stay behind as data-only files), back to four.
+        `qbittorrent` left the gate 2026-12-25 for `native`: its own WebUI login is the gate and
+        the app stays — back to three.
         """
         rows = self.registry_rows()
         gated = {
@@ -342,7 +344,7 @@ class RealFilesTest(unittest.TestCase):
             if (gateclass.row(row.get("edge")) is not None
                 and gateclass.row(row.get("edge")).ext_auth is gateclass.ExtAuth.NONE)
         }
-        self.assertEqual(sorted(gated), ["lanraragi", "mdcng", "neokikoeru", "qbittorrent"])
+        self.assertEqual(sorted(gated), ["lanraragi", "mdcng", "neokikoeru"])
         for name, groups in gated.items():
             self.assertEqual(groups, ["auth_admins"], f"{name} admits {groups!r}")
 
