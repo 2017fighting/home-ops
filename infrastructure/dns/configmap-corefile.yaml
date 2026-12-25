@@ -14,7 +14,7 @@ data:
     #
     #   ${cluster_domain}:53   k8s_gateway — answers derived LIVE from cluster state:
     #                   HTTPRoute hostnames -> parent Gateway LB (.64, the edge),
-    #                   LB Services carrying coredns.io/hostname (syncthing-p2p -> .66).
+    #                   LB Services carrying coredns.io/hostname (logs -> .69).
     #                   No record store, no external-dns: add an HTTPRoute and the
     #                   name resolves; delete it and the name stops resolving.
     #   zones:53        template — every name under the lancache zone -> cache VIP

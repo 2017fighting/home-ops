@@ -1,5 +1,11 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone/persistentvolumeclaim-v1.json
+# RETIRED APP, RETAINED CLAIM (2026-12). The syncthing workloads left Git — the HelmRelease,
+# the HTTPRoute and the gate policy — and the `syncthing` Kustomization pruned them. This file
+# (and syncthing-folders-pvc.yaml) is the only reason the App Registry row and this directory
+# still exist: lint check 1 keeps the row and the dir 1:1, and the row's namespace step is what
+# keeps the namespace alive. Deleting this file deletes the claim.
+#
 # The device identity and folder definitions — `/config`: `cert.pem`, `key.pem`, `config.xml`.
 # Losing `key.pem` makes this a new device that every peer has to re-accept.
 #
