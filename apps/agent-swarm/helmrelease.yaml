@@ -565,6 +565,20 @@ spec:
                               secretKeyRef:
                                 name: agent-swarm-secret
                                 key: OPENROUTER_API_KEY
+                          # The kube-apiserver serves the in-cluster CA, and the chart's
+                          # kube-api-access volume already mounts it at this path (the kubelet
+                          # default on every pod). Scripts that call
+                          # `https://kubernetes.default.svc` with the KUBERNETES_TOKEN
+                          # credential binding (`heartbeat-cluster-probe`) reached the apiserver
+                          # but failed TLS with "self signed certificate in certificate chain".
+                          # NODE_EXTRA_CA_CERTS APPENDS this file to the system trust store, unlike
+                          # SSL_CERT_FILE which REPLACES it and would break external HTTPS
+                          # (magpie, GitHub, OpenRouter). The API is a Bun 1.5.0 compiled binary;
+                          # measured 2026-12-26 with a self-signed cert: unset fails
+                          # DEPTH_ZERO_SELF_SIGNED_CERT, set returns 200, for both `bun` and
+                          # `bun build --compile`.
+                          - name: NODE_EXTRA_CA_CERTS
+                            value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
           # `agent-swarm.dev/pool` is on every pool StatefulSet and on no other, so
           # this selects the eleven pools and never the API.
           #
