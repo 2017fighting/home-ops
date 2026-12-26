@@ -331,8 +331,14 @@ spec:
         - name: infra-database # the shared Valkey every decision lives in
     - name: qbittorrent
       path: apps/qbittorrent
-      edge: gated
-      gateGroups: [auth_admins] # the admission lanraragi's row explains (ADR-0085 D6)
+      # `native` since 2026-12-25, was `gated`: the WebUI has its own username/password login,
+      # and that login is the only gate on the name now (jellyfin's posture). Its API clients —
+      # the mobile apps, javdb-watcher, qui, moviepilot — cannot answer a browser session at
+      # the edge. apps/qbittorrent/securitypolicy.yaml and the ReferenceGrant entry left with
+      # the change; VoidAuth's `qbittorrent.<zone>/*` ProxyAuth row is no longer consulted and
+      # is the operator's to delete (docs/agents/commands.md). NO `public:`: the name stays
+      # tailnet-only, so the login is never alone in front of the internet.
+      edge: native
       extraNsLabels:
         pod-security.kubernetes.io/enforce: privileged
       # punch: apps/qbittorrent/punch.yaml is a `Punch` CR, so this Kustomization
