@@ -221,6 +221,7 @@ depends = [
   "validate:test-lancache-zones",
   "validate:test-render-root",
   "validate:test-rendereddocs",
+  "validate:test-schema-pass",
   "validate:test-stage-list",
   "validate:test-announce",
   "validate:test-egress-canary",
@@ -652,6 +653,17 @@ run = "uv run --quiet --locked scripts/tests/test_clusterdomain.py"
 # callers rely on: kept + dropped is exactly what was read.
 description = "Contract tests for the rendered-document split (offline)"
 run = "uv run --quiet --locked scripts/tests/test_rendereddocs.py"
+
+[tasks."validate:test-schema-pass"]
+# The schema pass's own contract (scripts/schema-pass.py, 2026-12-27): the one kubeconform run
+# `scripts/validate.sh` makes over the conform renders, retried ONLY when the output proves the
+# failure is schema downloads and nothing else. The cases pin the rule against the lines the red
+# Validate runs of 2026-12-26/27 printed and against the real binary's wording (kubeconform against
+# a refused local port, ~3s of its own retries), and assert the two halves a reviewer has to trust:
+# a download failure is retried with the stated delays, and an `Invalid` — or anything the
+# classifier does not recognise — fails on its first pass, never retried into a pass.
+description = "Contract tests for the schema pass and its download-only retry (offline)"
+run = "uv run --quiet --locked scripts/tests/test_schema_pass.py"
 
 [tasks."validate:test-stage-list"]
 # The stage list's own contract (scripts/tests/test_stage_list.py, #335): that every contract

@@ -212,9 +212,15 @@ if ! uv run --quiet --locked scripts/buildroots.py --render-all "$RDIR" --confor
     fails=$((fails + 1))
 fi
 
-# One kubeconform pass over every conformable render (internal -workers = $CONFORM_WORKERS).
-# Output lines carry the index filename (000.yaml), so | sort regroups each root's details
-# before its Summary deterministically; the manifest names the root each index came from.
+# One kubeconform pass over every conformable render (internal -workers = $CONFORM_WORKERS), made
+# by scripts/schema-pass.py: the invocation this file used to spell out, plus the one thing the
+# shell pipeline could not do — a failed pass runs again, twice at most, when its output PROVES
+# the failure is schema downloads and nothing else (summary printed, Invalid 0, every Error a
+# download). A manifest finding, an unparseable render or a run that died fails on its first pass
+# as it always did. The rule, its bound and the runs that motivated it (2026-12-26/27, `Invalid: 0`
+# every time) are in that module's header. Output lines carry the index filename (000.yaml) and
+# are sorted there, so each root's details regroup before its Summary deterministically; the
+# manifest names the root each index came from.
 # The render's record count, not the conform directory's emptiness, gates the two offline judges:
 # an all-ciphertext tree has an empty conform set but a manifest with records, and admission
 # must still run over the full render.
@@ -229,11 +235,11 @@ shopt -s nullglob
 renders=("$CDIR"/*.yaml)
 shopt -u nullglob
 if [ "${#renders[@]}" -gt 0 ]; then
-    if ! (cd "$CDIR" && "$KUBECONFORM" -summary -ignore-missing-schemas \
-        -schema-location "$CORE_SCHEMAS" \
-        -schema-location "$LOCAL_CRD_SCHEMAS" \
-        -schema-location "$CRD_SCHEMAS" \
-        -cache "$CACHE" -n "$CONFORM_WORKERS" ./*.yaml | sort); then
+    if ! uv run --quiet --locked scripts/schema-pass.py "$CDIR" \
+        --kubeconform "$KUBECONFORM" --cache "$CACHE" --workers "$CONFORM_WORKERS" \
+        --schema-location "$CORE_SCHEMAS" \
+        --schema-location "$LOCAL_CRD_SCHEMAS" \
+        --schema-location "$CRD_SCHEMAS"; then
         fails=$((fails + 1))
     fi
 elif [ "$MANIFEST_RECORDS" -gt 0 ]; then
