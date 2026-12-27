@@ -79,6 +79,31 @@ jobs:
           key: uv-python-${{ runner.os }}-${{ hashFiles('.python-version') }}
           restore-keys: uv-python-${{ runner.os }}-
 
+      # kubeconform's schema cache. A fresh runner starts with an empty `.kubeconform-cache`,
+      # so validate.sh re-downloads every schema that resolves (44 files, about 6 MB on this
+      # tree) from raw.githubusercontent.com on every run, and a blip on that origin fails
+      # the job: PR #75 (run 52061448477, attempts 1 and 2) and Renovate runs 52013005444
+      # and 52031566415 went red with `Invalid: 0, Errors: N`, every error a
+      # `failed downloading schema ... giving up after 3 attempt(s)`.
+      #
+      # The key hashes the two files that decide what the cache holds: the schema URL
+      # templates (scripts/validate.sh) and the kubeconform pin (.mise/config.toml). Either
+      # one changing is a new key, and `restore-keys` hands it the previous entry, so a
+      # changed URL is fetched fresh while the rest stay warm. Any other tool pin rotates
+      # the key too, at the price of one cold pass (about two seconds on a runner); accepted
+      # for a one-line key. The entry is saved only when the job passes.
+      #
+      # Limits, so a red run is read correctly: only a 200 is cached (a 404 is not, so a
+      # kind the first catalog lacks still probes it on every run), and a restored entry
+      # answers from its stored copy, so a schema a catalog changes in place is not seen
+      # until the key rotates or the entry is deleted (`gh cache delete`).
+      - name: Cache kubeconform schemas
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .kubeconform-cache
+          key: kubeconform-cache-${{ runner.os }}-${{ hashFiles('scripts/validate.sh', '.mise/config.toml') }}
+          restore-keys: kubeconform-cache-${{ runner.os }}-
+
       # Render + schema-validate + consistency lint, plus the ResourceSet render.
       # Fails the job on any finding; validate.sh prints which root or check
       # failed and exits non-zero.
