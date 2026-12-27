@@ -294,6 +294,27 @@ non-root runs). Verified on the published layer: `/app/dist/index.mjs` is byte-i
 (sha256 `f6eff489efed423b…`) to a local build of that branch after `npx tsc`, `npx eslint` and
 `npm run server:build` passed, and `app/config` and `app/db` read `drwxrwxrwx`.
 
+**Amendment (2026-12-27, fifth) — the fork image is rebuilt on upstream v1.19.6.**
+Upstream released `v1.19.6` on 2026-12-26 with `voidauth/voidauth#717` (OIDC payload cleanup on a
+forced sign-out), `canLogin` checks before granting access, an `X-Original-Url` hostname-must-match
+`Host` check on `/authz/auth-request`, password lockout on the other password-based routes, the
+accessToken grant fix, `sensitiveRateLimit` on every OIDC route with oversized-URL rejection, and a
+GET-only `/healthcheck` — but still without #708, so the exit condition above holds and the pin
+moves to
+`ghcr.io/2017fighting/voidauth:v1.19.6-r1@sha256:3f6b96671ade17f4df9d96ecaadabb2f4e67784e93175779d28c058e6fec29d6`:
+the `fork-image` branch rebuilt on `v1.19.6` (`899dd95`) with #708 re-applied on top (`f2db388`).
+This time it is not a clean cherry-pick: v1.19.6 reads `X-Forwarded-Proto` / `Host` / `Uri` inside
+the `/authz/forward-auth` handler and answers 400 when they are absent, so the route is re-cut as
+`router.all(/^\/authz\/forward-auth(?:\/|$)/i, …)` calling `forwardAuthUrl(req)` ahead of that 400
+check — the `Host` / `req.protocol` / `req.originalUrl` (mount prefix stripped) fallback is what
+lets an Envoy Gateway ext_authz subrequest, which sends neither `X-Forwarded-Host` nor
+`X-Forwarded-Uri`, resolve. The authz transaction skip and the `sensitiveRateLimit` skip for
+`/api/authz/` are #708's too; `/authz/auth-request` keeps upstream's `router.all` and its new
+hostname check untouched. Verified on the published layer: `/app/dist/index.mjs` is byte-identical
+(sha256 `a22982db0b19c57f…`) to a local build of that branch after `npx tsc`, `npx eslint` and
+`npm run server:build` passed, and the bundle holds `function forwardAuthUrl(req)` with the
+`x-forwarded-uri ?? forwardAuthFallbackPath(req.originalUrl)` fallback and the route regex.
+
 ## Consequences
 
 - Two components and one CronJob fewer on the identity path: no OPA, no `edge` client, no
