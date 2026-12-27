@@ -94,3 +94,31 @@ machine that has the developer's context, never a weaker gate nobody re-checks.
   up again it wants a retry, not a bigger `-n`.
 - **The remaining floor is the API and 70 CPU-seconds of suites.** On four cores the stage list is
   throughput-bound (66.5 CPU-s in 19.5s), so the next win there is fewer stages, not faster ones.
+
+## Amendment (2026-12-27) — the schema pass retries, and only on downloads
+
+The third bullet under "What this does not do" is half retracted: **the fetch is retried.**
+Four Validate attempts across three runs went red on 2026-12-26/27 with `Invalid: 0` and 1 to 74
+`Errors`, every error a `failed downloading schema at https://raw.githubusercontent.com/…` —
+PR #75's run 52061448477 (21 errors on attempt 1, 1 on attempt 2, green on attempt 3) and the
+Renovate runs 52013005444 (21) and 52031566415 (74). Each line ends at `giving up after 3
+attempt(s)` with no cause: a 5xx once kubeconform's own retries are spent. The cause is in how
+kubeconform 0.8.0 walks the catalogs: it moves on from a 404, but gives up on a kind the moment
+one of them fails to ANSWER (`downloadSchema` returns the error instead of falling through), so a
+flaky probe of the yannh catalog is an error even when datree holds the schema in
+`.kubeconform-cache` — and no cache can fix that class, because only a 200 is ever cached and
+every CRD kind re-probes yannh on every run.
+
+**`scripts/schema-pass.py` now makes the pass**, with the same invocation the shell spelled out
+and one addition: a failed pass runs again — three passes, sleeping 10s then 30s — **only when
+its output proves the failure is download-only**: the summary line was printed, `Invalid` is 0,
+and every `Error` is one of the loader's three "could not fetch the schema" messages. Anything
+else (an `is invalid:` line, an unmarshalling error, a missing file, a cache that cannot be
+written, a run that printed no summary) fails on its first pass exactly as before, so a manifest
+finding is never retried into a pass and a failure the classifier does not recognise is never
+retried at all. `scripts/tests/test_schema_pass.py` pins the rule against those CI lines and
+against the real binary's wording, and is a stage of `validate:checks`.
+
+The schema locations stay in `scripts/validate.sh` (the Validate workflow's cache key hashes that
+file), and the table above is untouched: the retry adds wall clock only to a run the network
+reddened, and a red that is not the network's costs nothing.
