@@ -657,6 +657,31 @@ spec:
                   name: git-signing-key
                   mountPath: /etc/agent-swarm/git-signing
                   readOnly: true
+          # THE KUBECONFIG (kubeconfig.configmap.yaml beside this file). A ConfigMap at
+          # `~/.kube/config` naming the projected token and the CA — no credential in it — because
+          # kubectl's in-cluster fallback, which finds that same token with no file at all, is
+          # defeated by `--request-timeout` and any other client flag: the command falls through to
+          # `localhost:8080`, and the agent concludes it has no kubeconfig (kubernetes/kubernetes#93474;
+          # the #66 NFS audit did exactly that on 2026-12-25, and the fix is this file, not a verb).
+          # subPath, because `/home/worker/.kube/` already exists in the image and holds kubectl's
+          # own `cache/`, which must stay on the writable image layer.
+          - target:
+              kind: StatefulSet
+              labelSelector: agent-swarm.dev/pool
+            patch: |
+              - op: add
+                path: /spec/template/spec/volumes/-
+                value:
+                  name: kubeconfig
+                  configMap:
+                    name: agent-swarm-kubeconfig
+              - op: add
+                path: /spec/template/spec/containers/0/volumeMounts/-
+                value:
+                  name: kubeconfig
+                  mountPath: /home/worker/.kube/config
+                  subPath: config.yaml
+                  readOnly: true
           # UX work prefers magpie's `group/ux` routing group. `MODEL_OVERRIDE` alone
           # cannot express that: claim-time resolution puts a task's model/profile/
           # modelGroup, then the global `MODEL_TIER_PI_*`, then the tier default, then
