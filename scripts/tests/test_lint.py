@@ -8,14 +8,16 @@ THREE SEAMS, all of them the ones a caller crosses:
                          a test. `Snapshot.from_index` is the one constructor above
                          it, and nothing in the result says which adapter built it —n                         which is why the two can be compared with `==` below.
   `checks.ORDER`         the checks — one `Check(name, number, fn)` record each
-                         (#410) — and the cases that judge them: each case copies
-                         a small spine into a temporary directory, overlays the one
-                         file its check is about, and asserts the EXACT list of
-                         finding labels: the check fires, and none of the others
-                         fire on the damage.
-                         That property is the whole reason the suite exists — a
-                         check that also fires on a neighbour's fixture would fail
-                         its own case.
+                         (#410) — and the cases that judge them: each class names the
+                         ONE check it crosses (`CHECK = checks.<name>`, or a Gate
+                         Class record through `GateRecordCase.RECORD`), builds the
+                         shared spine, and edits the one file its check is about.
+                         `checks.evaluate` — the REPORT's interface, every check in
+                         ORDER — is crossed only by `SpineIntegrityTest` (the spine
+                         alone is green; report order), the reader/report/CLI
+                         contract classes and the golden. A neighbour firing on a
+                         clean spine is caught once, there, rather than by reddening
+                         every other check's case.
   `scripts/lint.py`      the CLI — exit code and streams, plus the golden line.
 
 WHY A SPINE AT ALL. Several checks fail unless a declaration EXISTS somewhere in
@@ -58,10 +60,26 @@ reduced to its two owners (#333), and the frozen record's files — i.e. every s
 a check reads, and nothing else. Extend it when a check starts reading a new kind
 of file; that friction is the point.
 
-ONE CASE PER CHECK, PLUS THREE CLASSES WITH A SUBJECT OF THEIR OWN (#331/#332/#333).
-A check whose cases need more than "edit one thing, expect one label" gets its own
-class, and each one opens with the anchors it edits — the exact strings, whose
-indentation is part of the match — so a case never greps for a fragment:
+ONE CLASS PER CHECK, IN ORDER SEQUENCE. Every ORDER check has a class whose `CHECK` names
+its function (or, for the Gate Class's five records, a `GateRecordCase` whose `RECORD`
+names the record), and the class asserts that check's exact labels over the shared
+SPINE. A case whose claim is a BOUNDARY — "12 names the shape and 6 declines" — still
+crosses its own check as `self.findings()` and calls the neighbour by name for the
+declined half, so the claim names both checks instead of inferring them from a label
+list. `SpineIntegrityTest` owns the two evaluate-level fixture claims: the spine is
+green on every check, and a report orders by `ORDER` rather than by check numbering.
+
+The classes that predate that convention keep their own `*_lines()` helpers that call
+`checks.<name>(snapshot)` directly (`RowSchemaTest`, `RegistrationGraphTest`,
+`PublicSurfaceTest`, `KeyOrderTest`, `SopsRecipientTest`, `YamlDoorTest`,
+`ProtocolBoundaryTest`, `AdrNumbersTest`, `DocsCommandTest`); each still crosses one
+check's seam, and a new ORDER check is expected to get a class with
+`CHECK = checks.<name>` in ORDER sequence. The convention is not enforced by a
+meta-test — coverage is a review habit, and `unrecorded_checks()` already fails a
+public check that never reached `ORDER`.
+
+Each class opens with the anchors it edits — the exact strings, whose indentation is
+part of the match — so a case never greps for a fragment:
 
   `RowSchemaTest`      check 1b judges TWO files against their own templates, so a
                        case edits a row and asserts the finding came from 1b; the
@@ -73,9 +91,8 @@ indentation is part of the match — so a case never greps for a fragment:
                        `tunnel.tf`, so a case edits one of them and asserts the exact
                        list of labels.
 
-Check 17 has no class of its own: `egressmodel.diagnose` owns its reading and its wording
-(#417), so the handful of cases under "17. direct egress" pin only the adapter — which files
-it hands the model, and that the LB pool arrives from `ippool.yaml` — while the rules live in
+`EgressTest` pins only check 17's adapter — which files it hands the model, and that the
+LB pool arrives from `ippool.yaml` — while the rules live in
 `scripts/tests/test_egressmodel.py`, where a regression fails in the model that broke.
 
 Both ResourceSets' templates are in the spine — including the `dig` defaults and the
@@ -95,6 +112,7 @@ Usage: uv run scripts/tests/test_lint.py   (also in validate.sh)
 
 import argparse
 import ast
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import inspect
 import io
@@ -110,6 +128,7 @@ import textwrap
 import tokenize
 import unittest
 import unittest.mock
+from typing import ClassVar
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -1084,6 +1103,11 @@ class FixtureTree(unittest.TestCase):
     """
 
     spine: dict[str, str] = {}
+    #: The ONE check a case crosses (`checks.<name>`), or None for `checks.evaluate` — the
+    #: whole report, which only `SpineIntegrityTest`, the contract classes and the golden
+    #: cross. A class that sets it routes `findings()/labels()/messages()` through that check;
+    #: the Gate Class's classes use `GateRecordCase.RECORD` instead.
+    CHECK: ClassVar[Callable[["lintrepo.Snapshot"], list[lintrepo.Finding]] | None] = None
 
     def setUp(self) -> None:
         self.files: dict[str, str] = {
@@ -1094,7 +1118,7 @@ class FixtureTree(unittest.TestCase):
         # writes the spine to it; the in-memory cases leave this None.
         self.root: pathlib.Path | None = None
         # Memoize `findings()` for the current `(tracked, files)` state so pairing
-        # `assert_only(label)` with `messages()` does not re-evaluate all 26 checks.
+        # `assert_only(label)` with `messages()` does not re-read the same check (or report).
         self._eval_cache: tuple[frozenset[str], tuple[tuple[str, str], ...], list[lintrepo.Finding]] | None = None
 
     # -- the commit -------------------------------------------------------
@@ -1149,11 +1173,15 @@ class FixtureTree(unittest.TestCase):
     # -- the verdict ------------------------------------------------------
 
     def findings(self) -> list[lintrepo.Finding]:
-        """Every finding `checks.evaluate` yields for this fixture, in report order."""
+        """This check's findings when `CHECK` is set, else `checks.evaluate`'s report."""
         key_tracked = frozenset(self.tracked)
         key_files = tuple(sorted(self.files.items()))
         if self._eval_cache is None or self._eval_cache[:2] != (key_tracked, key_files):
-            evaluated, _counts = checks.evaluate(self.snapshot())
+            check = type(self).CHECK
+            if check is not None:
+                evaluated = list(check(self.snapshot()))
+            else:
+                evaluated, _counts = checks.evaluate(self.snapshot())
             self._eval_cache = (key_tracked, key_files, evaluated)
         return list(self._eval_cache[2])
 
@@ -1761,126 +1789,51 @@ class ReportContractTest(unittest.TestCase):
             self.assertLess(order.index("row_schema"), order.index(consumer), order)
 
 
-class LintCheckTest(FixtureTree):
-    """One case per check (or per subject, where one field has five): the label fires,
-    and none of the others fire on the damage.
+class GateRecordCase(FixtureTree):
+    """The Gate Class's five records, one class per record, read by name from one model pass.
 
-    Since #411 the Gate Class is four checks with four labels, so its cases are grouped
-    by SUBJECT and each states the label its subject emits — `[route]`,
-    `[edge]`, `[gate]`, `[retired]` — rather than all saying `[edge]`. (A fifth,
-    `authelia_oidc`, retired with ADR-0078: Casdoor compares `client_secret` in
-    plaintext, so there is no digest to judge.)
+    `route_class`, `gate_policy`, `reference_grant`, `retired_route_filters` and `ext_auth_source`
+    share one `gatemodel.diagnose` pass and carry no `fn` in `ORDER`; `checks.gate.evaluate_all`
+    groups its output by record name. The seam a case crosses is the model; `RECORD` is what
+    the case picks out of it. Pure rules live in `scripts/tests/test_gatemodel.py`.
     """
 
     spine = SPINE
+    RECORD: ClassVar[str]
 
-    def test_the_spine_alone_is_green(self):
-        """The control: every case below is a single edit away from this."""
-        self.assertEqual(self.labels(), [])
-    def test_report_order_is_the_old_module_scope_order(self):
-        """Two findings from different checks: the earlier check's line comes first.
+    def findings(self) -> list[lintrepo.Finding]:
+        return checks.gate.evaluate_all(self.snapshot())[self.RECORD]
 
-        Pinned because ORDER is not the check numbering, and because the whole refactor
-        promises identical output: a reordering would change every failing report silently.
-        `gate_policy` (a broken Gateway policy) precedes `app_rules` (a hand-written
-        parentRef).
-        """
-        self.patch(
-            "apps/authelia/securitypolicy.yaml",
-            "failOpen: false",
-            "failOpen: true",
-        )
-        self.patch(
-            "apps/spine/httproute.yaml",
-            "  hostnames:",
-            "  parentRefs:\n    - name: edge\n      namespace: networking\n  hostnames:",
-        )
-        messages = [f.msg for f in self.findings()]
-        self.assertEqual(len(messages), 2, messages)
-        self.assertTrue(messages[0].startswith("apps/authelia/securitypolicy.yaml"), messages)
-        self.assertTrue(messages[1].startswith("apps/spine: httproute.yaml hand-writes"), messages)
 
-    # -- 1. registry --------------------------------------------------------
+class RegistryTest(FixtureTree):
+    """Check 1: App Registry rows name existing app directories and carry the right facts."""
+
+    spine = SPINE
+    CHECK = checks.registry
 
     def test_registry_row_path_must_match_the_directory(self):
         self.patch("clusters/home/app-registry.yaml", "      path: apps/spine", "      path: apps/spin")
         self.assert_only("registry")
 
-    def test_registry_row_pointing_at_no_app_dir(self):
+    def test_a_registry_row_naming_no_app_dir_is_two_registry_findings_and_a_route_class(self):
         self.patch(
             "clusters/home/app-registry.yaml",
             "    - name: spine\n      path: apps/spine",
             "    - name: ghost\n      path: apps/ghost",
         )
-        # [registry] for the missing row, [registry] for the app with none, and
-        # route_class's [route] for the route-bearing row that lost its class.
-        self.assertEqual(self.labels(), ["registry", "registry", "route"])
+        # [registry] for the missing row, [registry] for the app with none — and
+        # route_class's [route] for the route-bearing row that lost its class. Two
+        # checks read this one edit; the case names both rather than inferring them.
+        self.assertEqual(self.labels(), ["registry", "registry"])
+        route = checks.gate.evaluate_all(self.snapshot())["route_class"]
+        self.assertEqual([f.check for f in route], ["route"])
 
-    def test_retired_profile_field(self):
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            "      edge: sso",
-            "      edge: sso\n      profile: proxy",
-        )
-        self.assert_only("profile")
 
-    def test_edge_value_must_be_one_of_the_four(self):
-        self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
-        # One finding: a value outside the vocabulary classifies nothing, and neither the
-        # gate's requirements nor the row's public surface can be derived from it.
-        self.assertEqual(self.labels(), ["edge"])
-        msg = next(m for m in self.messages() if "declares edge:" in m)
-        self.assertIn("not a Gate Class", msg)
-        self.assertIn("cannot be derived", msg)
-        self.assertNotIn("gated_hosts", msg)
+class SubstrateTest(FixtureTree):
+    """Check 2: a Hardlink Substrate row per media app (CONTEXT.md › Hardlink Substrate)."""
 
-    # -- the ResourceSet document's own shape is 1b's (#416) -----------------
-
-    def test_a_registry_spec_that_is_not_a_mapping_is_1bs_finding_alone(self):
-        """`spec: 7` on a ResourceSet: 1b names it, and nothing inside it is judged.
-
-        The row set, its schema and the two template steps all live under one `spec`, and
-        three readers reach into it — 1b for the rows, 6 for the HTTPRoute patch and 11 for
-        the steps and their prune annotations. Each of them used to arrive at `.get` on an
-        int, so the shape is named ONCE, by the check that owns that document, and the other
-        two decline: neither "spec.steps is missing" nor "no HTTPRoute patch" is sayable
-        about a template nobody could read — the second would accredit the file with
-        omitting what it wrote.
-
-        What DOES follow is the row set being empty for every consumer: the row-set checks
-        then report the apps as unregistered. That is the cascade `rows()`'s docstring
-        already accepts for a malformed ROW, and it is a consequence of the shape rather
-        than a second sentence about it.
-        """
-        self.write(
-            "clusters/home/app-registry.yaml",
-            """\
-            apiVersion: fluxcd.controlplane.io/v1
-            kind: ResourceSet
-            metadata:
-              name: app-registry
-              namespace: flux-system
-            spec: 7
-            """,
-        )
-        messages = self.messages()
-        shapes = [m for m in messages if "`spec` is int" in m]
-        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
-        self.assertTrue(shapes[0].startswith("clusters/home/app-registry.yaml: "), messages)
-        self.assertEqual(len([m for m in messages if "is int, not" in m]), 1, messages)
-        self.assertEqual([m for m in messages if "spec.steps is missing" in m], [], messages)
-        self.assertEqual([m for m in messages if "no HTTPRoute patch" in m], [], messages)
-
-    def test_registry_inputs_that_are_not_a_list_are_named_once(self):
-        """`inputs: 7`: the row set is 1b's, and no row is judged out of a number."""
-        self.patch("clusters/home/app-registry.yaml", "  inputs:\n", "  inputs: 7\n  unused:\n")
-        messages = self.messages()
-        shapes = [m for m in messages if "`spec.inputs` is int" in m]
-        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
-        self.assertTrue(shapes[0].startswith("clusters/home/app-registry.yaml: "), messages)
-        self.assertEqual(len([m for m in messages if "is int, not" in m]), 1, messages)
-
-    # -- 2. substrate -------------------------------------------------------
+    spine = SPINE
+    CHECK = checks.substrate
 
     def test_substrate_row_without_a_media_claim(self):
         self.patch(
@@ -1973,7 +1926,12 @@ class LintCheckTest(FixtureTree):
         self.assertIn("`spec.inputs` is int, not a list", message)
         self.assertNotIn("no substrate row", message)
 
-    # -- 3. DB sets ---------------------------------------------------------
+
+class DbSetsTest(FixtureTree):
+    """Check 3: the DB Sets Model — `pg-*`, `role-password-*` and `managed.roles` agree."""
+
+    spine = SPINE
+    CHECK = checks.db_sets
 
     def test_pg_file_without_its_role_password(self):
         self.delete("infrastructure/database/cnpg-cluster/role-password-grafana.sops.yaml")
@@ -2034,7 +1992,12 @@ class LintCheckTest(FixtureTree):
         self.assert_only("db")
         self.assertIn("`spec.managed.roles` is int, not a list", self.messages()[0])
 
-    # -- 4. pivot -----------------------------------------------------------
+
+class PivotTest(FixtureTree):
+    """Check 4: Infra Pivot rows — deps are pivot rows, paths exist, registry deps resolve."""
+
+    spine = SPINE
+    CHECK = checks.pivot
 
     def test_pivot_dep_must_be_a_pivot_row(self):
         self.patch(
@@ -2060,25 +2023,41 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("deps")
 
-    # -- the Gate Class, one subject per check (Snapshot adapters; pure rules in test_gatemodel.py)
+
+class RouteClassTest(GateRecordCase):
+    """Check 4b's `route_class` record: an app row's gate class agrees with its route."""
+
+    RECORD = "route_class"
 
     def test_route_class_adapts_snapshot_and_hostclasses(self):
         self.patch("clusters/home/app-registry.yaml", "      edge: sso\n", "")
         self.assertEqual(self.labels(), ["route"])
 
-    def test_gate_policy_and_ext_auth_source_adapt_missing_and_edited_edge_policies(self):
+
+class GatePolicyTest(GateRecordCase):
+    """Check 4b's `gate_policy` record: each gated row owns its edge security policy."""
+
+    RECORD = "gate_policy"
+
+    def test_a_missing_edge_security_policy_is_named(self):
         self.delete("apps/authelia/securitypolicy.yaml")
         self.assert_only("gate")
         self.assertIn("securitypolicy.yaml is missing", self.messages()[0])
 
+
+class ReferenceGrantTest(GateRecordCase):
+    """Check 4b's `reference_grant` record: a gated row is admitted to the gate by a ReferenceGrant in another app's directory."""
+
+    RECORD = "reference_grant"
+
+    def test_a_missing_reference_grant_is_named(self):
         # the ReferenceGrant is the gated row's third half, in ANOTHER app's directory: gone,
         # the policy above is unaccepted and the edge serves the name ungated
-        self.setUp()
         self.delete("apps/voidauth/referencegrant.yaml")
         self.assert_only("gate")
         self.assertIn("apps/voidauth/referencegrant.yaml is missing", self.messages()[0])
 
-        self.setUp()
+    def test_a_reference_grant_admitting_the_wrong_namespace_is_two_findings(self):
         self.patch(
             "apps/voidauth/referencegrant.yaml",
             "      namespace: authelia\n",
@@ -2091,10 +2070,11 @@ class LintCheckTest(FixtureTree):
         self.assertIn("UNGATED", messages)
         self.assertIn("admits ['someone-else'] but no `gated` row", messages)
 
-        self.setUp()
-        self.delete("infrastructure/edge/clienttrafficpolicy.yaml")
-        self.assert_only("edge")
-        self.assertIn("clienttrafficpolicy.yaml is missing", self.messages()[0])
+
+class RetiredRouteFiltersTest(GateRecordCase):
+    """Check 4b's `retired_route_filters` record: no route hand-mounts a retired ext-auth filter."""
+
+    RECORD = "retired_route_filters"
 
     def test_route_must_not_hand_mount_the_retired_filter(self):
         self.patch(
@@ -2104,7 +2084,23 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("retired")
 
-    # -- 5-9. per-app rules -------------------------------------------------
+
+class ExtAuthSourceTest(GateRecordCase):
+    """Check 4c's `ext_auth_source` record: the edge's Ext Auth source and client-traffic policy."""
+
+    RECORD = "ext_auth_source"
+
+    def test_a_missing_edge_client_traffic_policy_is_named(self):
+        self.delete("infrastructure/edge/clienttrafficpolicy.yaml")
+        self.assert_only("edge")
+        self.assertIn("clienttrafficpolicy.yaml is missing", self.messages()[0])
+
+
+class AppRulesTest(FixtureTree):
+    """Checks 5–9: per-app rules — chart source, scheduling, hand-written parentRefs, row patches."""
+
+    spine = SPINE
+    CHECK = checks.app_rules
 
     def test_chart_source_must_be_the_app_template_oci(self):
         self.patch(
@@ -2295,9 +2291,9 @@ class LintCheckTest(FixtureTree):
             spec: 7
             """,
         )
-        messages = self.messages()
-        self.assertEqual([m for m in messages if "hand-writes parentRefs" in m], [], messages)
-        self.assertEqual(len([m for m in messages if "`spec` is int" in m]), 1, messages)
+        self.assertEqual(self.messages(), [], "the parentRefs rule declines an unreadable spec")
+        shapes = [f for f in checks.routes(self.snapshot()) if "`spec` is int" in f.msg]
+        self.assertEqual(len(shapes), 1, shapes or "12 names the route spec's shape, once")
 
     def test_a_patch_target_that_is_not_a_mapping_is_named_not_omitted(self):
         """`patches: [{target: 7}]`: the target names no kind, so the edge patch is unreadable.
@@ -2371,7 +2367,46 @@ class LintCheckTest(FixtureTree):
         self.assert_only("edge")
         self.assertIn("`the HTTPRoute patch body's spec` is int, not a mapping", self.messages()[0])
 
-    # -- 10. build roots ----------------------------------------------------
+    def test_helmrelease_values_that_are_not_a_mapping_are_6s_finding(self):
+        """Cross-check ownership: 6 owns `spec.values` shape for every app; 12 declines."""
+        self.patch("apps/spine/helmrelease.yaml", "  values:\n", "  values: 7\n  unused:\n")
+        self.assert_only("scheduling")
+        (message,) = self.messages()
+        self.assertIn("`spec.values` is int, not a mapping", message)
+        self.assertIn("apps/spine/helmrelease.yaml", message)
+
+    def test_values_that_are_not_a_mapping_are_named_for_an_app_with_no_route(self):
+        """6 owns `spec.values` even for apps without an HTTPRoute."""
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+            "    - name: plain\n      path: apps/plain\n      deps:\n        - name: edge\n"
+            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
+        )
+        self.write(
+            "apps/plain/helmrelease.yaml",
+            """\
+            apiVersion: helm.toolkit.fluxcd.io/v2
+            kind: HelmRelease
+            metadata:
+              name: plain
+            spec:
+              chartRef:
+                kind: OCIRepository
+                name: app-template
+              releaseName: plain
+              values: 7
+            """,
+        )
+        self.assert_only("scheduling")
+        self.assertIn("`spec.values` is int, not a mapping", self.messages()[0])
+
+
+class BuildRootsTest(FixtureTree):
+    """Check 10: every manifest in a kustomization root is listed in its resources."""
+
+    spine = SPINE
+    CHECK = checks.build_roots
 
     def test_manifest_in_a_kustomization_root_must_be_listed(self):
         self.write(
@@ -2437,7 +2472,47 @@ class LintCheckTest(FixtureTree):
         self.patch("infrastructure/edge/envoyproxy.yaml", "apiVersion:", "# hand-applied: pinned\napiVersion:")
         self.assertEqual(self.labels(), [])
 
-    # -- 10b. plain roots ---------------------------------------------------
+    def test_a_component_inside_a_root_is_not_an_orphan_of_that_root(self):
+        """A Component's tree is named by `components:`, a key check 10 never reads.
+
+        So the boundary rule has to step over it, or a root that legitimately includes a local
+        component would accuse the component's own files of never applying. The inventory states
+        which directories those are (`buildroots.RootInventory.nested_roots`), so this check
+        asks rather than walking parents itself (#546).
+        """
+        self.write(
+            "infrastructure/edge/kustomization.yaml",
+            """\
+            apiVersion: kustomize.config.k8s.io/v1beta1
+            kind: Kustomization
+            resources:
+              - securitypolicy.yaml
+              - clienttrafficpolicy.yaml
+            components:
+              - components/tls-floor
+            """,
+        )
+        self.write(
+            "infrastructure/edge/components/tls-floor/kustomization.yaml",
+            """\
+            apiVersion: kustomize.config.k8s.io/v1alpha1
+            kind: Component
+            patches: []
+            """,
+        )
+        self.write(
+            "infrastructure/edge/components/tls-floor/patch.yaml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tls-floor\n  namespace: networking\n",
+        )
+        self.assert_only("root")
+        self.assertIn("envoyproxy.yaml", self.messages()[0], "only the root's own unlisted file")
+
+
+class PlainRootsTest(FixtureTree):
+    """Check 10b: plain roots carry no kustomization.yaml, `.yml` file or nested directory."""
+
+    spine = SPINE
+    CHECK = checks.plain_roots
 
     def test_a_kustomization_yaml_reappearing_in_an_app_dir(self):
         self.write(
@@ -2446,8 +2521,10 @@ class LintCheckTest(FixtureTree):
         )
         # Three [root] findings, all about this one file: check 10b rejects the
         # reappearance itself, and check 10 then judges the root it creates — its
-        # empty `resources` list leaves the two manifests unlisted.
-        self.assertEqual(self.labels(), ["root", "root", "root"])
+        # empty `resources` list leaves the two manifests unlisted. Two checks, one
+        # edit, each named here.
+        self.assertEqual(self.labels(), ["root"])
+        self.assertEqual([f.check for f in checks.build_roots(self.snapshot())], ["root", "root"])
 
     def test_a_non_manifest_yaml_in_an_app_dir(self):
         self.write("apps/spine/notes.yaml", "just: a mapping\n")
@@ -2498,42 +2575,12 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("root")
 
-    def test_a_component_inside_a_root_is_not_an_orphan_of_that_root(self):
-        """A Component's tree is named by `components:`, a key check 10 never reads.
 
-        So the boundary rule has to step over it, or a root that legitimately includes a local
-        component would accuse the component's own files of never applying. The inventory states
-        which directories those are (`buildroots.RootInventory.nested_roots`), so this check
-        asks rather than walking parents itself (#546).
-        """
-        self.write(
-            "infrastructure/edge/kustomization.yaml",
-            """\
-            apiVersion: kustomize.config.k8s.io/v1beta1
-            kind: Kustomization
-            resources:
-              - securitypolicy.yaml
-              - clienttrafficpolicy.yaml
-            components:
-              - components/tls-floor
-            """,
-        )
-        self.write(
-            "infrastructure/edge/components/tls-floor/kustomization.yaml",
-            """\
-            apiVersion: kustomize.config.k8s.io/v1alpha1
-            kind: Component
-            patches: []
-            """,
-        )
-        self.write(
-            "infrastructure/edge/components/tls-floor/patch.yaml",
-            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tls-floor\n  namespace: networking\n",
-        )
-        self.assert_only("root")
-        self.assertIn("envoyproxy.yaml", self.messages()[0], "only the root's own unlisted file")
+class NamespacesTest(FixtureTree):
+    """Check 11: namespaces, the ResourceSet steps and the rendered prune annotations."""
 
-    # -- 11. namespaces -----------------------------------------------------
+    spine = SPINE
+    CHECK = checks.namespaces
 
     def test_a_declared_namespace_must_carry_the_prune_label(self):
         self.write(
@@ -2610,7 +2657,12 @@ class LintCheckTest(FixtureTree):
         self.assert_only("namespace")
         self.assertIn("`resources[].metadata.annotations` is int", self.messages()[0])
 
-    # -- 12. routes (Snapshot adapter; pure shape/derivation tests in test_routemodel.py)
+
+class RoutesTest(FixtureTree):
+    """Check 12: an HTTPRoute's backend service derives from the HelmRelease release name."""
+
+    spine = SPINE
+    CHECK = checks.routes
 
     def test_route_backend_service_must_be_derived_from_the_release(self):
         self.patch("apps/spine/httproute.yaml", "        - name: spine", "        - name: spine-web")
@@ -2633,41 +2685,12 @@ class LintCheckTest(FixtureTree):
         self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
         self.assertTrue(shapes[0].startswith("infrastructure/flux-webhook/httproute.yaml: "), messages)
 
-    def test_helmrelease_values_that_are_not_a_mapping_are_6s_finding(self):
-        """Cross-check ownership: 6 owns `spec.values` shape for every app; 12 declines."""
-        self.patch("apps/spine/helmrelease.yaml", "  values:\n", "  values: 7\n  unused:\n")
-        self.assert_only("scheduling")
-        (message,) = self.messages()
-        self.assertIn("`spec.values` is int, not a mapping", message)
-        self.assertIn("apps/spine/helmrelease.yaml", message)
 
-    def test_values_that_are_not_a_mapping_are_named_for_an_app_with_no_route(self):
-        """6 owns `spec.values` even for apps without an HTTPRoute."""
-        self.patch(
-            "clusters/home/app-registry.yaml",
-            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
-            "    - name: plain\n      path: apps/plain\n      deps:\n        - name: edge\n"
-            "    - name: spine\n      path: apps/spine\n      edge: sso\n",
-        )
-        self.write(
-            "apps/plain/helmrelease.yaml",
-            """\
-            apiVersion: helm.toolkit.fluxcd.io/v2
-            kind: HelmRelease
-            metadata:
-              name: plain
-            spec:
-              chartRef:
-                kind: OCIRepository
-                name: app-template
-              releaseName: plain
-              values: 7
-            """,
-        )
-        self.assert_only("scheduling")
-        self.assertIn("`spec.values` is int, not a mapping", self.messages()[0])
+class VipOwnershipTest(FixtureTree):
+    """Check 13: VIP literals are declared in the pool table and used only by their owner."""
 
-    # -- 13. VIP ownership (Snapshot adapter; pure VIP tests in test_vipmodel.py)
+    spine = SPINE
+    CHECK = checks.vip_ownership
 
     def test_a_vip_literal_must_be_declared_in_the_pool_table(self):
         self.patch(
@@ -2691,7 +2714,12 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("vip")
 
-    # -- 14. storage classes (Snapshot adapter; pure storage tests in test_storagemodel.py)
+
+class StorageClassesTest(FixtureTree):
+    """Check 14: a storage class is declared, and every reference resolves."""
+
+    spine = SPINE
+    CHECK = checks.storage_classes
 
     def test_a_storage_class_reference_must_resolve(self):
         self.patch(
@@ -2706,6 +2734,13 @@ class LintCheckTest(FixtureTree):
         self.delete("infrastructure/storage/storageclass.yaml")
         self.assert_only("storage")
 
+
+class DesignDocsTest(FixtureTree):
+    """Check 16: the retired design-doc record stays deleted (ADR-0087)."""
+
+    spine = SPINE
+    CHECK = checks.design_docs
+
     def test_a_design_doc_tree_anywhere_under_docs_is_a_finding(self):
         # ADR-0087 deleted the record the old check froze in place. The hazard it was
         # written for was the NEXT design doc, so no directory name is exempt.
@@ -2716,7 +2751,13 @@ class LintCheckTest(FixtureTree):
         self.write("docs/superpowers/README.md", "restored\n")
         self.assert_only("design")
 
-    # -- 17. direct egress --------------------------------------------------
+
+class EgressTest(FixtureTree):
+    """Check 17: the direct-egress Snapshot adapter — the rules live in test_egressmodel.py."""
+
+    spine = SPINE
+    CHECK = checks.egress
+
     # Check 17 is a Snapshot ADAPTER (`egressmodel.diagnose` reads, compares and phrases — #417),
     # so what is pinned here is only what the adapter alone decides: WHICH files it hands the
     # model (every `*.yaml` under the policy directory, not one known name), that a policy file
@@ -2770,6 +2811,45 @@ class LintCheckTest(FixtureTree):
         )
         self.assert_only("egress")
         self.assertIn("overlaps the Cilium load-balancer pool", self.messages()[0])
+
+
+class SpineIntegrityTest(FixtureTree):
+    """The evaluate-level fixture claims — the SPINE is green on every check, and order holds.
+
+    One case answers `evaluate`: a check that fires on a clean SPINE is caught here once
+    rather than by reddening a neighbour's case. Every other case crosses the one check its
+    class names (`CHECK = checks.<name>`). `test_report_order_...` spans two checks because
+    its subject IS the report's order.
+    """
+
+    spine = SPINE
+
+    def test_the_spine_alone_is_green(self):
+        """The control: every case below is a single edit away from this."""
+        self.assertEqual(self.labels(), [])
+
+    def test_report_order_is_the_old_module_scope_order(self):
+        """Two findings from different checks: the earlier check's line comes first.
+
+        Pinned because ORDER is not the check numbering, and because the whole refactor
+        promises identical output: a reordering would change every failing report silently.
+        `gate_policy` (a broken Gateway policy) precedes `app_rules` (a hand-written
+        parentRef).
+        """
+        self.patch(
+            "apps/authelia/securitypolicy.yaml",
+            "failOpen: false",
+            "failOpen: true",
+        )
+        self.patch(
+            "apps/spine/httproute.yaml",
+            "  hostnames:",
+            "  parentRefs:\n    - name: edge\n      namespace: networking\n  hostnames:",
+        )
+        messages = [f.msg for f in self.findings()]
+        self.assertEqual(len(messages), 2, messages)
+        self.assertTrue(messages[0].startswith("apps/authelia/securitypolicy.yaml"), messages)
+        self.assertTrue(messages[1].startswith("apps/spine: httproute.yaml hand-writes"), messages)
 
 
 class RowSchemaTest(FixtureTree):
@@ -2972,6 +3052,72 @@ class RowSchemaTest(FixtureTree):
         (finding,) = self.schema_findings()
         self.assertIn("input row #3 is", finding.msg)
         self.assertIn("not a mapping with a `name`", finding.msg)
+
+
+    def test_retired_profile_field(self):
+        self.patch(
+            "clusters/home/app-registry.yaml",
+            "      edge: sso",
+            "      edge: sso\n      profile: proxy",
+        )
+        self.assertEqual([f.check for f in self.schema_findings()], ["profile"])
+
+    def test_edge_value_must_be_one_of_the_four(self):
+        self.patch("clusters/home/app-registry.yaml", "      edge: sso", "      edge: so")
+        # One finding: a value outside the vocabulary classifies nothing, and neither the
+        # gate's requirements nor the row's public surface can be derived from it.
+        findings = self.schema_findings()
+        self.assertEqual([f.check for f in findings], ["edge"])
+        msg = next(f.msg for f in findings if "declares edge:" in f.msg)
+        self.assertIn("not a Gate Class", msg)
+        self.assertIn("cannot be derived", msg)
+        self.assertNotIn("gated_hosts", msg)
+
+    def test_a_registry_spec_that_is_not_a_mapping_is_1bs_finding_alone(self):
+        """`spec: 7` on a ResourceSet: 1b names it, and nothing inside it is judged.
+
+        The row set, its schema and the two template steps all live under one `spec`, and
+        three readers reach into it — 1b for the rows, 6 for the HTTPRoute patch and 11 for
+        the steps and their prune annotations. Each of them used to arrive at `.get` on an
+        int, so the shape is named ONCE, by the check that owns that document, and the other
+        two decline: neither "spec.steps is missing" nor "no HTTPRoute patch" is sayable
+        about a template nobody could read — the second would accredit the file with
+        omitting what it wrote.
+
+        What DOES follow is the row set being empty for every consumer: the row-set checks
+        then report the apps as unregistered. That is the cascade `rows()`'s docstring
+        already accepts for a malformed ROW, and it is a consequence of the shape rather
+        than a second sentence about it.
+        """
+        self.write(
+            "clusters/home/app-registry.yaml",
+            """\
+            apiVersion: fluxcd.controlplane.io/v1
+            kind: ResourceSet
+            metadata:
+              name: app-registry
+              namespace: flux-system
+            spec: 7
+            """,
+        )
+        messages = [f.msg for f in self.schema_findings()]
+        shapes = [m for m in messages if "`spec` is int" in m]
+        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
+        self.assertTrue(shapes[0].startswith("clusters/home/app-registry.yaml: "), messages)
+        self.assertEqual(len([m for m in messages if "is int, not" in m]), 1, messages)
+        # The two neighbour sentences are declined, not added: 11 does not call the steps
+        # missing and 6 does not call the HTTPRoute patch missing, on a spec nobody read.
+        self.assertEqual(checks.namespaces(self.snapshot()), [], messages)
+        self.assertEqual(checks.app_rules(self.snapshot()), [], messages)
+
+    def test_registry_inputs_that_are_not_a_list_are_named_once(self):
+        """`inputs: 7`: the row set is 1b's, and no row is judged out of a number."""
+        self.patch("clusters/home/app-registry.yaml", "  inputs:\n", "  inputs: 7\n  unused:\n")
+        messages = [f.msg for f in self.schema_findings()]
+        shapes = [m for m in messages if "`spec.inputs` is int" in m]
+        self.assertEqual(len(shapes), 1, f"one shape, one sentence: {messages}")
+        self.assertTrue(shapes[0].startswith("clusters/home/app-registry.yaml: "), messages)
+        self.assertEqual(len([m for m in messages if "is int, not" in m]), 1, messages)
 
 
 class RegistrationGraphTest(FixtureTree):
