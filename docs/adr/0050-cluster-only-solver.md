@@ -1,9 +1,14 @@
 # A Solver in the cluster, cluster-only: the caller owns the exit and the cookie jar
 
-Status: Accepted (2026-12-02). Relates to **ADR-0002** in the cfsolve repo (the service keeps no
-state between requests), **ADR-0025** (Egress Identity — the label this pair deliberately does NOT
-carry), **ADR-0026** (the image is written as upstream publishes it), **ADR-0030** (the edge — which
-this name never reaches). Second app after `smtp-relay` with no HTTPRoute and no dep on `edge`.
+Status: Accepted (2026-12-02). **Superseded by [ADR-0100](0100-retire-cfsolve-moviepilot-returns-to-upstream.md)
+(2026-12-28): the Solver's upstream went unmaintained and stopped solving, so `apps/cfsolve` is
+retired together with the moviepilot fork that called it — the row, the app, the secret and its
+mirror are gone, and moviepilot is back on `jxxghp/moviepilot-v3` with CloakBrowser. The facts
+and the reasoning below are kept as the record.** Relates to **ADR-0002** in the cfsolve repo (the
+service keeps no state between requests), **ADR-0025** (Egress Identity — the label this pair
+deliberately does NOT carry), **ADR-0026** (the image is written as upstream publishes it),
+**ADR-0030** (the edge — which this name never reaches). Second app after `smtp-relay` with no
+HTTPRoute and no dep on `edge`.
 
 ## The problem
 
