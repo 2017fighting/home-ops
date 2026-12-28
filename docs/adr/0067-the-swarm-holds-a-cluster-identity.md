@@ -12,6 +12,9 @@ is no longer an initContainer copying `alpine/k8s` into an emptyDir; it is a `CO
 image the pools run, so its tag now lives in `2017fighting/agent-swarm-images` and its bump is a
 rebuild rather than a pod-template edit. Six more tools rode along in that image, which is why the
 mechanism changed at all. It amends nothing else and adds no vocabulary to `CONTEXT.md`.
+**Amended 2026-12-28**: the pools read a kubeconfig FILE that names the projected token and carries
+no credential (`apps/agent-swarm/kubeconfig.configmap.yaml`, the note under *Alternatives rejected*);
+the decision is unchanged.
 
 ## The problem
 
@@ -95,6 +98,18 @@ ship `kubectl` into the pod.**
 - **The operator's kubeconfig in a SOPS Secret, mounted into the pods.** The three counts above:
   no rotation, a second copy of an admin credential, `cluster-admin` inside the pod. It also makes
   every pool's `kubectl` depend on a Secret — i.e. on a Secrets *read* that `view` does not grant.
+
+  *(Amended 2026-12-28: the pools now carry a kubeconfig FILE — `apps/agent-swarm/kubeconfig.configmap.yaml`,
+  mounted at `~/.kube/config` by the HelmRelease's post-renderer — and it is still not this
+  alternative. It holds no credential: it names the projected token's path and the mounted CA, so the
+  identity, its rotation and its revocation are exactly as decided above, and `rbac.yaml` is still the
+  whole grant. It exists because kubectl's in-cluster fallback — which found the same token with no
+  file at all — is defeated by `--request-timeout` and any other client flag (upstream
+  kubernetes/kubernetes#93474, open since 2020): the command falls through to `localhost:8080` and an
+  agent reports "no kubeconfig in this worker", as the #66 NFS audit did on 2026-12-25. Measured on
+  `agent-swarm-researcher-0` on 2026-12-28: `kubectl get pvc -A` lists every claim, the same command
+  with `--request-timeout=5s` refuses localhost:8080, and this file passed as `--kubeconfig` runs
+  both.)*
 - **`edit` or `admin` via a ClusterRoleBinding, "for simplicity".** One line each, and each one
   silently includes Secrets read and `pods/exec`; `admin` adds RBAC write. A grant this broad is
   not simpler to reason about, it is simpler to *write*.

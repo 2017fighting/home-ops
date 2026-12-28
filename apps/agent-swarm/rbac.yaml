@@ -26,6 +26,11 @@
 # by deleting one binding. A kubeconfig passed into this app would be a long-lived admin
 # credential inside a container whose agents read the internet (`researcher`,
 # `discoverability-optimizer`), which is the threat model this file is written against.
+# (The pools DO carry a kubeconfig FILE since 2026-12-28 — `kubeconfig.configmap.yaml`, mounted
+# at `~/.kube/config` by the HelmRelease's post-renderer — and it is not that: it names the
+# projected token's path and the mounted CA and holds no credential, so rotation and revocation
+# stay exactly as above and this file is still the whole grant. It exists because kubectl's
+# in-cluster fallback is defeated by `--request-timeout`, kubernetes/kubernetes#93474.)
 #
 # READ IS `view`, WRITE IS ENUMERATED. The read baseline is the built-in `view` ClusterRole,
 # bound separately below: it is upstream-maintained, it covers every core workload kind plus
@@ -114,12 +119,13 @@
 #                              `cluster-admin`, or edit these two policies away.
 #   crds, webhook configurations, nodes (write)
 #                            — cluster-wide breakage with no cutover-shaped use.
-## THE CLIENT IS NOT IN THE IMAGE. The worker image ships curl, jq, node, git and gh — no
-# `kubectl`, and no Helm or Flux CLI. `kubectl` arrives through the post-renderer patch in
-# `helmrelease.yaml` (one initContainer copies it into an emptyDir mounted at
-# `/home/worker/.local/bin`, already first on the pool's PATH), so this file and that patch
-# are two halves of one change: the grant without the client is a token nothing can use, and
-# the client without the grant 403s on first call. Read the two together.
+# THE CLIENT IS IN THE IMAGE; THE KUBECONFIG IS A MOUNT. Since ADR-0070 the worker image ships
+# `kubectl` at `/usr/local/bin/kubectl` beside mise, uv, direnv, fd, rg and yq, so the grant here
+# and that image are two halves of one change: the grant without the client is a token nothing can
+# use, and the client without the grant 403s on first call. The post-renderer in
+# `helmrelease.yaml` mounts the third piece, `kubeconfig.configmap.yaml` at `~/.kube/config` — a
+# file that names the projected token and carries no credential — because without it a
+# `kubectl --request-timeout=…` never reaches the token at all (kubernetes/kubernetes#93474).
 #
 # NOT HARDENED AGAINST A HOSTILE HARNESS, and it cannot be: the identity lives in the pod, so
 # the agent process and any command it runs share it. The exclusions above bound what a
