@@ -41,10 +41,13 @@ Retire the Solver and put moviepilot back on upstream, in one merge:
 - **The autosignin overlay goes with the fork.** It solved a fork-only staleness: a `latest`
   built once bakes a plugin tree as old as the build. Upstream's image bakes the same tree at
   build time (docker/Dockerfile `prepare_plugins`, `MOVIEPILOT_PLUGINS_REF=main`) and is rebuilt
-  per release — `3.3.10` (built 2026-12-25) carries jxxghp's AutoSignIn `3.0.22`, the exact
-  version the overlay existed to fetch. What returns is upstream's own behaviour: a plugin
-  installed from the UI lives in the pod's writable layer and is re-fetched by the startup sync on
-  the next pod — the same for every MoviePilot user, and not a seam here.
+  per release — `3.3.10` (built 2026-12-25) bakes jxxghp's AutoSignIn of that day, `3.0.21`
+  (verified on the first pod's loader line, `加载插件：AutoSignIn 版本：3.0.21`; jxxghp's `main`
+  reached `3.0.22` only after that build). Three patch versions past the `3.0.18` the overlay
+  existed to replace, and re-baked with every bump. What returns is upstream's own behaviour: a
+  plugin installed from the UI lives in the pod's writable layer and dies with the pod, and the
+  startup sync — which restores only MISSING plugins — then loads the baked copy again: the same
+  for every MoviePilot user, and not a seam here.
 - **The DB only moves forward.** The fork added no revision — its `database/versions/` is a subset
   of upstream `v3.3.10`'s (tree diff), and the live `alembic_version` (`a6d9e4c2b731`,
   `music_artist_alias`) is a revision upstream still carries — so the first boot on the official
