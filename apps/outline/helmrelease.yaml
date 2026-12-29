@@ -45,7 +45,7 @@ spec:
           app:
             image:
               repository: outlinewiki/outline
-              tag: "1.9.2-0"
+              tag: "1.14.1"
               pullPolicy: IfNotPresent
             resources:
               requests:
