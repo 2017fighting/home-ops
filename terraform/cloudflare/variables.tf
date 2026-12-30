@@ -106,12 +106,12 @@ variable "manage_wildcard" {
 # NOT every list works: the addresses have to be Cloudflare's, and the hostname has to be attributed
 # to this zone — which is what the custom hostname in `saas.tf` does. A list that resolves elsewhere
 # answers `1000 DNS points to prohibited IP` for every preferred name. Measured 2026-12-03 with the
-# custom hostname in place: `cloudflare.182682.xyz` (the default) serves `200`, so ADR-0052's note
-# that its chain "fails" described the shape WITHOUT a custom hostname, not this list.
-# `terraform/cloudflare/README.md` has the probe.
+# custom hostname in place: `cloudflare.182682.xyz` serves `200`, so ADR-0052's note that its chain
+# "fails" described the shape WITHOUT a custom hostname, not this list. The default is `saas.sin.fan`
+# — the list ADR-0052 measured directly. `terraform/cloudflare/README.md` has the probe.
 variable "preferred_cname" {
   description = "Community edge list (优选) that `cdn.<zone>` CNAMEs at, for rows with `preferred: true`."
   type        = string
-  default     = "cloudflare.182682.xyz"
+  default     = "saas.sin.fan"
 }
 
