@@ -79,7 +79,7 @@ spec:
           app:
             image:
               repository: mdcng/mdc
-              tag: v1.50.7@sha256:9caddc4d06f787d33947427519f08f3f8d46b056f4f05c1a32bd656fd8900c24
+              tag: v1.50.9@sha256:232b9833cd2437a650090cce059551a2be6f543928e48cb24bfa8087c3222c8f
               pullPolicy: IfNotPresent
             env:
               - name: PUID
