@@ -265,7 +265,7 @@ spec:
       # forge, so a GITHUB_EMAIL/GITHUB_NAME row in the dashboard wins and this pair
       # is decoration; both were deleted there on 2026-12-10 for exactly that reason.
       # Keep them deleted, or move the value here and delete the row.
-      githubName: raenzo-bot
+      githubName: raenzo-1s
       githubEmail: bot@${cluster_domain}
       # Inventory the bundled catalog, auto-ENABLE nothing: the zero-config schedules
       # spend magpie quota on a timer nobody has read yet. Each is one toggle later.
@@ -311,9 +311,9 @@ spec:
         # that fixed installation — the bot again. A listed owner is minted for directly: the
         # second door, for the day the installation id returns. An App token opens the PR — and
         # authors the squash commit — as `raenzo-agent-swarm[bot]`, split from the
-        # `raenzo-bot <bot@…>` identity the commits inside the branch carry. With both
+        # `raenzo-1s <bot@…>` identity the commits inside the branch carry. With both
         # unset, every `swarm-github-token` call gets 404 and falls back to `GITHUB_TOKEN`:
-        # `raenzo-bot`'s PAT pushes and opens the PR. The App stays for the webhook and the
+        # `raenzo-1s`'s PAT pushes and opens the PR. The App stays for the webhook and the
         # reactions; that is the only place its login shows.
         # This app's trigger label. Deliberately disjoint from the other orchestrators'
         # (`ready-for-agent` = agent-sandbox-pi, `agent:implement` = remote-agent).
@@ -326,10 +326,11 @@ spec:
         # Without it the app reads its own assignments, reviews and PRs as human ones,
         # including the guard that stops its own review from notifying itself. The App is
         # owned by and installed on `2017fighting` and, since ADR-0095, only receives the
-        # webhook and posts reactions; the dedicated account `raenzo-bot` (#845's `RyanValor`
-        # handed the role over on 2026-12-22) holds `GITHUB_TOKEN` and pushes every branch
-        # and opens every PR, so both logins the swarm can post under are listed.
-        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],raenzo-bot
+        # webhook and posts reactions; the dedicated account `raenzo-1s` (renamed from
+        # `raenzo-bot` on 2026-12-31; #845's `RyanValor` handed the role over on
+        # 2026-12-22) holds `GITHUB_TOKEN` and pushes every branch and opens every PR,
+        # so both logins the swarm can post under are listed.
+        GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],raenzo-1s
         # The tool caches of ADR-0070, on the one directory that survives a reschedule:
         # `/home/worker` is the IMAGE's, `/workspace/personal` is the agent's own claim, so a
         # `mise install` of a project's toolchain or uv's wheel cache would otherwise be
