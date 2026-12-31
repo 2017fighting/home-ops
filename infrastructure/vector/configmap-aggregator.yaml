@@ -299,6 +299,39 @@ data:
             .timestamp = from_unix_timestamp!(unix_ts - 28800)
           }
 
+          # The mirror case, and the same symptom from the other side: the line
+          # never reaches the store, and nothing here says why. The router's
+          # stamp carries no year (RFC 3164: "Jan  1 00:24:32"), and the syslog
+          # source fills it in from the UTC clock — `resolve_year` in
+          # lib/codecs/src/decoding/format/syslog.rs takes `Utc::now()`'s year,
+          # and steps back one only when the UTC month is January and the line
+          # says December. So from 00:00 to 08:00 CST on 1 January, with the
+          # UTC clock still on 31 December, every "Jan  1" the router sends is
+          # read as LAST year and arrives here a year old. The block above lets
+          # it through (it only looks forward), and VictoriaLogs takes it
+          # without a word: a probe insert of a year-old row was answered 200
+          # and reported created, yet never became readable — a row older than
+          # the 14d retention is dropped, with no sink error. On 2027-01-01
+          # from 00:00 CST the store's newest openwrt row sat at
+          # 2026-12-31T15:59:59Z while the router was still sending every few
+          # seconds, RouterLogStreamSilent fired, and nothing but the UTC year
+          # turning — 08:00 CST — would end it. A version bump is no fix:
+          # upstream master resolves the year the same way (checked at 0.64.0,
+          # the newest release).
+          #
+          # A year-old line is worth more re-stamped than lost — the message
+          # text still carries the router's own clock for anyone who needs the
+          # exact second. One day is the threshold because a correct stamp is
+          # never that far back: the ring replay is ~3.2h (see
+          # vmrule-router-log-freshness.yaml) and delivery is seconds, while
+          # the wrong year is a full year away, so no real delay crosses it
+          # and the year always does. As above, a stamp that does not parse is
+          # unix_ts=0 and stays exactly as the source set it.
+          floor = to_unix_timestamp(now()) - 86400
+          if unix_ts > 0 && unix_ts < floor {
+            .timestamp = now()
+          }
+
           # Folded into the model above; `severity`, `facility`, `procid` and
           # `source_ip` are kept as queryable fields.
           del(.message)
