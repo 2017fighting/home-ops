@@ -1,7 +1,7 @@
 ---
 # A pull request is opened by the account, not by the App
 
-Status: Accepted (2026-12-22). It reads [ADR-0071](0071-a-commit-is-attributed-per-forge.md),
+Status: Accepted (2026-12-22; the account renamed `raenzo-bot` → `raenzo-1s` on 2026-12-31 — see the amendment at the end). It reads [ADR-0071](0071-a-commit-is-attributed-per-forge.md),
 whose **Forge Identity** decides whose name a commit carries, and [ADR-0062](0062-an-app-off-app-template-and-a-public-webhook.md),
 the App whose webhook and reactions are unchanged here. It supersedes the deployment half of
 #845 (`GITHUB_APP_REPO_OWNERS` back to `2017fighting`, "PAT stays") and withdraws one
@@ -53,13 +53,17 @@ wrapper and the credential helper, and every repo-named call for an owner nobody
 minted for that fixed installation — the bot again. The first is the other door (a listed
 owner is minted for directly), so both stay empty. With both unset every
 `swarm-github-token` call is answered 404 and every push and PR is `GITHUB_TOKEN`: the
-`raenzo-bot` PAT.
+`raenzo-1s` PAT.
 
-**2. Push Identity and Forge Identity are the same account on GitHub: `raenzo-bot`.** Both
-identities are `raenzo-bot <bot@…>` — the Forge Identity (`config.githubName`/`githubEmail`,
-ADR-0071) and, because the PR is the account's, the squash commit — so the graph folds the
+**2. Push Identity and Forge Identity are the same account on GitHub: `raenzo-bot`, renamed
+`raenzo-1s` on 2026-12-31; the email is the account's GitHub noreply address
+`372130674+raenzo-1s@users.noreply.github.com`.** Both identities are
+`raenzo-1s <372130674+raenzo-1s@users.noreply.github.com>` — the Forge Identity
+(`config.githubName`/`githubEmail`, ADR-0071) and, because the PR is the account's, the
+squash commit — so the graph folds the
 swarm's work into one entry instead of a grey unlinked name. The account was created on
-2026-12-22 for the swarm; `bot@` at the cluster domain is verified on it, and the pools' SSH
+2026-12-22 for the swarm; `bot@` at the cluster domain was verified on it until the email
+moved to the noreply address on 2026-12-31, and the pools' SSH
 signing public key is registered on it as a signing key (ADR-0092 — a key sits on one GitHub
 account, so it left `RyanValor`). `RyanValor` had held the role for four days (#845,
 2026-12-18) and hands it over: its PAT is revoked and its invitations withdrawn.
@@ -67,7 +71,7 @@ account, so it left `RyanValor`). `RyanValor` had held the role for four days (#
 **3. The App stays for what a PAT cannot do here: receive the webhook and post the
 reaction.** `githubBotName` (`@raenzo-agent-swarm`) and `GITHUB_WEBHOOK_SECRET` are
 unchanged, and `GITHUB_BOT_ALIASES` keeps exactly two logins — the bot's and the account's
-(`raenzo-agent-swarm[bot],raenzo-bot`) — because `isBotAssignee` needs both. The bot's login
+(`raenzo-agent-swarm[bot],raenzo-1s`) — because `isBotAssignee` needs both. The bot's login
 keeps appearing on 👀 reactions and in webhook actor fields; it stops appearing in history.
 
 **4. The 24 existing commits are left as they are.** Rewriting them is possible and cheap
@@ -89,13 +93,13 @@ would keep the bot as PR author either way.
   account's address from the merger's token, and which *name* it then writes, was not
   verified, and it is a per-merge ritual in place of a decision.
 - **No App at all** — plain repo webhooks with `GITHUB_WEBHOOK_SECRET`, `githubBotName:
-  raenzo-bot`, one alias. The end state if the bot should vanish from reactions too; not
+  raenzo-1s`, one alias. The end state if the bot should vanish from reactions too; not
   needed for history, and it rewires the webhook path ADR-0062 built, so it is left alone.
 - **Repairing the probe** (`GITHUB_APP_INSTALLATION_ID`, ADR-0071's "worth doing").
   Withdrawn: it is now the opposite of the decision. The 404 is the mechanism.
 - **History rewrite** (`git-filter-repo --mailmap`, force-push `main`). Declined, see
   decision 4. The mailmap line, if that ever changes, is
-  `366385071+raenzo-agent-swarm[bot]@users.noreply.github.com` to `raenzo-bot` at
+  `366385071+raenzo-agent-swarm[bot]@users.noreply.github.com` to `raenzo-1s` at
   `config.githubEmail`.
 
 ## Consequences
@@ -105,14 +109,14 @@ would keep the bot as PR author either way.
   API's pod template, so the twelve pools and the API restart — in-flight tasks are lost and
   MCP drops for every session for the seconds the API takes to come back (13 s to Ready,
   measured in #30's body). Merge in a window, as with any cutover here.
-- **`raenzo-bot` must hold write on every repository in `swarm_repos`.** The App's
+- **`raenzo-1s` must hold write on every repository in `swarm_repos`.** The App's
   installation was account-wide; the PAT reaches what the account was invited to. The five
   GitHub repositories registered on 2026-12-22 — `agent-swarm-flows`, `fork-sync`, `home-ops`,
-  `pi-slack-signal`, `pi-switch` — got write invitations for `raenzo-bot` the same day (ids
+  `pi-slack-signal`, `pi-switch` — got write invitations for `raenzo-1s` the same day (ids
   353042097–353042102); `RyanValor` had been read-only on the last two, so a push there
   failed under its PAT exactly as it does under an unaccepted invitation.
 - **The pushing credential is a long-lived user PAT, not a one-hour installation token.**
-  Its blast radius is what `raenzo-bot` can reach, and on 2026-12-22 that is write on every
+  Its blast radius is what `raenzo-1s` can reach, and on 2026-12-22 that is write on every
   private repository but the archive — 27 invitations — behind a classic token with every
   scope (the operator's choice, recorded so it is not read as an oversight; `repo` +
   `workflow` is all the swarm needs, and narrowing it is a `sops edit` plus the same
@@ -125,4 +129,15 @@ would keep the bot as PR author either way.
   `gh` wrapper and the credential helper, and every repo-named call for an unlisted owner
   would then mint the fixed installation — the bot again.
 - **The graph keeps `raenzo-agent-swarm[bot]` at 24.** Nothing after this ADR lands under
-  that name; `raenzo-bot` is the entry the swarm's work accumulates in.
+  that name; `raenzo-1s` (created `raenzo-bot`) is the entry the swarm's work accumulates in.
+
+## Amendment (2026-12-31) — the account is renamed `raenzo-1s`
+
+GitHub renamed the dedicated account `raenzo-bot` to `raenzo-1s`. The signing key on the
+account and the PAT in `agent-swarm-secret` did not move, so no Secret changed.
+`apps/agent-swarm/helmrelease.yaml` now sets `config.githubName: raenzo-1s`,
+`config.githubEmail: 372130674+raenzo-1s@users.noreply.github.com` (the account's GitHub
+noreply address, replacing `bot@` at the cluster domain) and
+`GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],raenzo-1s` — the alias list is matched against
+the exact login in webhook payloads, which carry the new name. The `raenzo-bot` mentions kept
+above are historical (the account as created on 2026-12-22).
