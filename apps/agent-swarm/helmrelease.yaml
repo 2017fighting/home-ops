@@ -266,7 +266,7 @@ spec:
       # is decoration; both were deleted there on 2026-12-10 for exactly that reason.
       # Keep them deleted, or move the value here and delete the row.
       githubName: raenzo-1s
-      githubEmail: bot@${cluster_domain}
+      githubEmail: 372130674+raenzo-1s@users.noreply.github.com
       # Inventory the bundled catalog, auto-ENABLE nothing: the zero-config schedules
       # spend magpie quota on a timer nobody has read yet. Each is one toggle later.
       seedAutomationsEnabled: false
@@ -311,7 +311,8 @@ spec:
         # that fixed installation — the bot again. A listed owner is minted for directly: the
         # second door, for the day the installation id returns. An App token opens the PR — and
         # authors the squash commit — as `raenzo-agent-swarm[bot]`, split from the
-        # `raenzo-1s <bot@…>` identity the commits inside the branch carry. With both
+        # `raenzo-1s <372130674+raenzo-1s@users.noreply.github.com>` identity the commits inside
+        # the branch carry. With both
         # unset, every `swarm-github-token` call gets 404 and falls back to `GITHUB_TOKEN`:
         # `raenzo-1s`'s PAT pushes and opens the PR. The App stays for the webhook and the
         # reactions; that is the only place its login shows.

@@ -56,11 +56,14 @@ owner is minted for directly), so both stay empty. With both unset every
 `raenzo-1s` PAT.
 
 **2. Push Identity and Forge Identity are the same account on GitHub: `raenzo-bot`, renamed
-`raenzo-1s` on 2026-12-31.** Both identities are `raenzo-1s <bot@…>` — the Forge Identity
+`raenzo-1s` on 2026-12-31; the email is the account's GitHub noreply address
+`372130674+raenzo-1s@users.noreply.github.com`.** Both identities are
+`raenzo-1s <372130674+raenzo-1s@users.noreply.github.com>` — the Forge Identity
 (`config.githubName`/`githubEmail`, ADR-0071) and, because the PR is the account's, the
 squash commit — so the graph folds the
 swarm's work into one entry instead of a grey unlinked name. The account was created on
-2026-12-22 for the swarm; `bot@` at the cluster domain is verified on it, and the pools' SSH
+2026-12-22 for the swarm; `bot@` at the cluster domain was verified on it until the email
+moved to the noreply address on 2026-12-31, and the pools' SSH
 signing public key is registered on it as a signing key (ADR-0092 — a key sits on one GitHub
 account, so it left `RyanValor`). `RyanValor` had held the role for four days (#845,
 2026-12-18) and hands it over: its PAT is revoked and its invitations withdrawn.
@@ -130,9 +133,11 @@ would keep the bot as PR author either way.
 
 ## Amendment (2026-12-31) — the account is renamed `raenzo-1s`
 
-GitHub renamed the dedicated account `raenzo-bot` to `raenzo-1s`. The email (`bot@` at the
-cluster domain), the signing key on the account and the PAT in `agent-swarm-secret` did not
-move, so no Secret changed. `apps/agent-swarm/helmrelease.yaml` now sets `config.githubName:
-raenzo-1s` and `GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],raenzo-1s` — the alias list is
-matched against the exact login in webhook payloads, which carry the new name. The
-`raenzo-bot` mentions kept above are historical (the account as created on 2026-12-22).
+GitHub renamed the dedicated account `raenzo-bot` to `raenzo-1s`. The signing key on the
+account and the PAT in `agent-swarm-secret` did not move, so no Secret changed.
+`apps/agent-swarm/helmrelease.yaml` now sets `config.githubName: raenzo-1s`,
+`config.githubEmail: 372130674+raenzo-1s@users.noreply.github.com` (the account's GitHub
+noreply address, replacing `bot@` at the cluster domain) and
+`GITHUB_BOT_ALIASES: raenzo-agent-swarm[bot],raenzo-1s` — the alias list is matched against
+the exact login in webhook payloads, which carry the new name. The `raenzo-bot` mentions kept
+above are historical (the account as created on 2026-12-22).
